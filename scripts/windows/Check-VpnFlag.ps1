@@ -224,13 +224,7 @@ function Start-AdGuardVpnConnect {
 
         $user = Get-InteractiveUser
         if ([string]::IsNullOrWhiteSpace($user)) {
-            Write-Log "No interactive user is logged on; starting AdGuard VPN as SYSTEM"
-            Start-Process -FilePath $AdGuardLauncher `
-                -WorkingDirectory (Split-Path $AdGuardLauncher) | Out-Null
-            Start-Sleep -Seconds $AdGuardLaunchDelaySeconds
-            Start-Process -FilePath $AdGuardLauncher -ArgumentList $AdGuardArgs `
-                -WorkingDirectory (Split-Path $AdGuardLauncher) | Out-Null
-            Write-Log "AdGuard VPN connect requested as SYSTEM"
+            Write-Log "No interactive user is logged on; skipping AdGuard VPN connect"
             return
         }
 
