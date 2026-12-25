@@ -3,7 +3,7 @@
 A restore needs the manual full backup plus every increment taken since it, so the chain
 grows with each run. This folds all increments of one folder into one archive: the newest
 copy of every file, the newest database, and the files that were deleted later
-(soundsave keeps those in deleted.txt). The full backup is never touched.
+(the tool keeps those in deleted.txt). The full backup is never touched.
 
 One merged archive stops at --max-size-mb (2 GiB by default). A merged archive that is at
 the cap stays as it is, and the next merge starts a new one beside it:
@@ -12,11 +12,11 @@ the cap stays as it is, and the next merge starts a new one beside it:
 
 Run it per project, by hand or from a weekly task:
 
-    python squash_backups.py C:\\0github\\duosave\\data\\backups\\incremental
-    python squash_backups.py C:\\0github\\soundsave\\backup --delete
+    python squash_backups.py C:\\projects\\example\\data\\backups
+    python squash_backups.py C:\\projects\\sample\\backups --delete
 
 Sources are only deleted with --delete, and only after the merged archive passed a CRC
-check. Both the local folders and the share (\\\\10.77.77.21\\backup\\<project>) work.
+check. Both the local folders and the share (\\\\192.168.0.10\\backup\\<project>) work.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 CHUNK = 1024 * 1024
-#: duosave writes this into every archive; it describes one archive, not a merge.
+#: the tool writes this into every archive; it describes one archive, not a merge.
 ARCHIVE_MANIFEST = "backup-manifest.json"
 MERGED_MANIFEST = "merge-manifest.json"
 MERGED_PREFIX = "merged-"

@@ -3,7 +3,7 @@
 #
 # Deploy with (from this directory):
 #   docker compose up -d
-# Then route https://site1.<your-domain>/ to http://10.77.77.21:8080 in
+# Then route https://site1.<your-domain>/ to http://192.168.0.21:8080 in
 # traefik/dynamic/vpn-sites.yml on the Ubuntu server.
 #
 # The port is published on all interfaces - do NOT bind to 127.0.0.1,
@@ -15,7 +15,7 @@
 #   New-NetFirewallRule -Name "SiteHub-VPN-Site1" `
 #     -DisplayName "SiteHub: site1 from VPN" `
 #     -Direction Inbound -Action Allow -Protocol TCP `
-#     -LocalPort 8080 -RemoteAddress 10.77.77.1 -Profile Any
+#     -LocalPort 8080 -RemoteAddress 192.168.0.1 -Profile Any
 
 services:
   site1:

@@ -24,7 +24,7 @@ SOFTETHER_CONTAINER="softether"
 BOOTSTRAP_CONTAINER="sitehub-vpn-bootstrap"
 PROXY_NETWORK="proxy"
 
-VPN_SUBNET="10.77.77.0/24"
+VPN_SUBNET="192.168.0.0/24"
 VPN_PORT="8443"
 BOOTSTRAP_PORT="18443"
 VPN_HUB="REMOTE"
@@ -295,8 +295,8 @@ configure_site_user() {
   if grep -qE '^User Name[[:space:]]*[|][[:space:]]*site1[[:space:]]*$' <<< "$VPNCMD_OUTPUT"; then
     log SKIP "user site1 already exists"
   else
-    vpncmd_hub "$BOOTSTRAP_CONTAINER" "$BOOTSTRAP_ENDPOINT" "UserCreate site1 /GROUP:none /REALNAME:none /NOTE:IPv4:10.77.77.21"
-    log OK "user site1 created (fixed address 10.77.77.21)"
+    vpncmd_hub "$BOOTSTRAP_CONTAINER" "$BOOTSTRAP_ENDPOINT" "UserCreate site1 /GROUP:none /REALNAME:none /NOTE:IPv4:192.168.0.21"
+    log OK "user site1 created (fixed address 192.168.0.21)"
   fi
   vpncmd_hub "$BOOTSTRAP_CONTAINER" "$BOOTSTRAP_ENDPOINT" "UserPasswordSet site1 /PASSWORD:$VPN_USER_PASSWORD"
   vpncmd_hub "$BOOTSTRAP_CONTAINER" "$BOOTSTRAP_ENDPOINT" "UserPolicySet site1 /NAME:MultiLogins /VALUE:1"
@@ -306,10 +306,10 @@ configure_site_user() {
 configure_secure_nat() {
   vpncmd_hub "$BOOTSTRAP_CONTAINER" "$BOOTSTRAP_ENDPOINT" "SecureNatEnable"
   vpncmd_hub "$BOOTSTRAP_CONTAINER" "$BOOTSTRAP_ENDPOINT" "NatDisable"
-  vpncmd_hub "$BOOTSTRAP_CONTAINER" "$BOOTSTRAP_ENDPOINT" "SecureNatHostSet /MAC:none /IP:10.77.77.254 /MASK:255.255.255.0"
-  vpncmd_hub "$BOOTSTRAP_CONTAINER" "$BOOTSTRAP_ENDPOINT" "DhcpSet /START:10.77.77.100 /END:10.77.77.200 /MASK:255.255.255.0 /EXPIRE:7200 /GW:none /DNS:none /DNS2:none /DOMAIN:none /LOG:yes"
+  vpncmd_hub "$BOOTSTRAP_CONTAINER" "$BOOTSTRAP_ENDPOINT" "SecureNatHostSet /MAC:none /IP:192.168.0.254 /MASK:255.255.255.0"
+  vpncmd_hub "$BOOTSTRAP_CONTAINER" "$BOOTSTRAP_ENDPOINT" "DhcpSet /START:192.168.0.100 /END:192.168.0.200 /MASK:255.255.255.0 /EXPIRE:7200 /GW:none /DNS:none /DNS2:none /DOMAIN:none /LOG:yes"
   vpncmd_hub "$BOOTSTRAP_CONTAINER" "$BOOTSTRAP_ENDPOINT" "DhcpEnable"
-  log OK "SecureNAT enabled (NAT off, DHCP 10.77.77.100-10.77.77.200, virtual host 10.77.77.254)"
+  log OK "SecureNAT enabled (NAT off, DHCP 192.168.0.100-192.168.0.200, virtual host 192.168.0.254)"
 }
 
 configure_listeners() {
@@ -465,7 +465,7 @@ validate_user_name() {
 
 # The note address must be a fixed address inside the VPN subnet,
 # outside the DHCP pool, and must not collide with the host address
-# (10.77.77.1) or the SecureNAT virtual host (10.77.77.254).
+# (192.168.0.1) or the SecureNAT virtual host (192.168.0.254).
 validate_user_address() {
   local ip="$1"
   if [[ ! "$ip" =~ ^10\.77\.77\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$ ]]; then
@@ -476,10 +476,10 @@ validate_user_address() {
     fail "invalid address '${ip}': expected a host address inside ${VPN_SUBNET} (1-254)"
   fi
   if [ "$last" -eq 1 ] || [ "$last" -eq 254 ]; then
-    fail "address '${ip}' is reserved: 10.77.77.1 belongs to ${VPN_TAP}, 10.77.77.254 to SecureNAT"
+    fail "address '${ip}' is reserved: 192.168.0.1 belongs to ${VPN_TAP}, 192.168.0.254 to SecureNAT"
   fi
   if [ "$last" -ge 100 ] && [ "$last" -le 200 ]; then
-    fail "address '${ip}' is inside the DHCP pool 10.77.77.100-10.77.77.200; choose a fixed address outside the pool"
+    fail "address '${ip}' is inside the DHCP pool 192.168.0.100-192.168.0.200; choose a fixed address outside the pool"
   fi
 }
 

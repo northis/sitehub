@@ -18,8 +18,8 @@ tap_up() {
   ip link set tap_vpn mtu 1400 up
   local addr_line
   addr_line="$(ip -o -4 addr show dev tap_vpn || true)"
-  if [[ "$addr_line" != *"inet 10.77.77.1/24 "* ]]; then
-    ip addr add 10.77.77.1/24 dev tap_vpn
+  if [[ "$addr_line" != *"inet 192.168.0.1/24 "* ]]; then
+    ip addr add 192.168.0.1/24 dev tap_vpn
   fi
 }
 

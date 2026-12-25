@@ -120,10 +120,10 @@ check_tap() {
     report FAIL "tap" "interface '${TAP_NAME}' not found; run 'sudo ./scripts/install-vpn.sh'"
     return
   fi
-  if [[ "$addr" == *"inet 10.77.77.1/24"* ]]; then
-    report OK "tap" "${TAP_NAME} has 10.77.77.1/24"
+  if [[ "$addr" == *"inet 192.168.0.1/24"* ]]; then
+    report OK "tap" "${TAP_NAME} has 192.168.0.1/24"
   else
-    report FAIL "tap" "${TAP_NAME} has no 10.77.77.1/24 address; run 'sudo ./scripts/install-vpn.sh'"
+    report FAIL "tap" "${TAP_NAME} has no 192.168.0.1/24 address; run 'sudo ./scripts/install-vpn.sh'"
   fi
 }
 
@@ -188,7 +188,7 @@ check_masquerade_rules() {
   read -r -a subnets <<< "$subnets_raw"
   missing=""
   for subnet in "${subnets[@]}"; do
-    if ! iptables -t nat -C POSTROUTING -s "$subnet" -d 10.77.77.0/24 -o tap_vpn -j MASQUERADE 2>/dev/null; then
+    if ! iptables -t nat -C POSTROUTING -s "$subnet" -d 192.168.0.0/24 -o tap_vpn -j MASQUERADE 2>/dev/null; then
       missing="${missing} ${subnet}"
     fi
   done

@@ -1,6 +1,6 @@
 # Registers the backup task with Task Scheduler. Needs administrator rights,
 # so it asks for them itself (UAC): run it once from a normal PowerShell.
-#   powershell -ExecutionPolicy Bypass -File "C:\0github\sitehub\install_backup_task.ps1"
+#   powershell -ExecutionPolicy Bypass -File "C:\sitehub\install_backup_task.ps1"
 
 $task = 'SiteHub backups'
 $script = Join-Path $PSScriptRoot 'backup_all.ps1'

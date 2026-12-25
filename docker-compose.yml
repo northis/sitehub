@@ -21,12 +21,17 @@ services:
       # /etc/traefik/traefik.yml at container start (see entrypoint below).
       - ./traefik/traefik.yml:/etc/traefik/traefik.yml.tmpl:ro
       - ./traefik/render-config.sh:/render-config.sh:ro
-      # Dynamic routes for VPN sites (file provider); hot-reloaded.
+      # Dynamic configuration (file provider), hot-reloaded:
+      #   dynamic/            - ready .yml files, mounted read-only
+      #   dynamic-templates/  - ${...} templates, rendered into a writable
+      #                         directory at container start
       - ./traefik/dynamic:/etc/traefik/dynamic:ro
+      - ./traefik/dynamic-templates:/etc/traefik/dynamic-templates:ro
+      - dynamic:/etc/traefik/rendered
       # ACME storage (wildcard certificate + account key); survives
       # container re-creation.
       - letsencrypt:/letsencrypt
-    # Render the configuration template, then exec Traefik.
+    # Render the configuration templates, then exec Traefik.
     entrypoint: ["/bin/sh", "/render-config.sh"]
     environment:
       DOMAIN: ${DOMAIN}
@@ -34,6 +39,7 @@ services:
       CF_DNS_API_TOKEN: ${CF_DNS_API_TOKEN}
       LE_CA_SERVER: ${LE_CA_SERVER}
       CF_ACCESS_VERIFY_GLOBAL: ${CF_ACCESS_VERIFY_GLOBAL:-false}
+      APP_CALLBACK_REDIRECTS: ${APP_CALLBACK_REDIRECTS:-}
       TZ: ${TZ}
     networks:
       - proxy
@@ -55,3 +61,4 @@ networks:
 
 volumes:
   letsencrypt:
+  dynamic:

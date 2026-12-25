@@ -12,4 +12,12 @@ softether/logs/
 examples/test/*
 backup_all.log
 __pycache__/
-traefik/dynamic/vpn-sites.yml
+
+# Per-install routes (templates in traefik/dynamic-templates stay in git)
+traefik/dynamic/*.yml
+!traefik/dynamic/access-verify.yml
+!traefik/dynamic/bootstrap.yml
+!traefik/dynamic/security-headers.yml
+
+# Windows-side helper scripts for the private VPN trigger setup
+scripts/windows/

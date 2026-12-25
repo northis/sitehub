@@ -1,0 +1,28 @@
+# Dynamic routes for sites that Traefik does not see in the Docker network:
+# a container on this host that is not attached to `proxy`, or a site on
+# another machine reachable by IP (for example over VPN).
+#
+# Traefik watches this directory, so changes apply without a restart.
+# Copy this file to site-<name>.yml (the .yml files are gitignored) or add
+# the entries to an existing dynamic file.
+#
+# Each site needs one router and one service with the same name; names and
+# Host(...) values must be unique on the server, and the host is a
+# single-level subdomain of DOMAIN. TLS and the HTTP -> HTTPS redirect come
+# from the entrypoint defaults, so no TLS options are needed here.
+#
+# Example (uncomment and adjust):
+#
+# http:
+#   routers:
+#     site1-app:
+#       rule: "Host(`site1.foodomain.com`)"
+#       service: site1-app
+#       # Optional Access JWT verification (the verifier container must
+#       # be installed, see the README):
+#       # middlewares: [cf-access-verify@file]
+#   services:
+#     site1-app:
+#       loadBalancer:
+#         servers:
+#           - url: "http://<ip address>:<port>"

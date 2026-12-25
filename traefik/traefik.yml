@@ -37,10 +37,17 @@ providers:
     endpoint: "unix:///var/run/docker.sock"
     # Only containers with explicit traefik.* labels are routed.
     exposedByDefault: false
-  # Dynamic routes for VPN sites: Traefik watches the mounted
-  # directory and applies changes without a restart.
+  # Dynamic routes and middlewares: Traefik watches the directory and
+  # applies changes without a restart. Files from dynamic-templates are
+  # rendered into /etc/traefik/rendered at container start; that is a
+  # second file provider so a render never writes into tracked files.
   file:
     directory: /etc/traefik/dynamic
+    watch: true
+  # Rendered dynamic templates (see render-config.sh). File provider names
+  # are the provider key, so this one is called `rendered@file`.
+  rendered:
+    directory: /etc/traefik/rendered
     watch: true
 
 certificatesResolvers:

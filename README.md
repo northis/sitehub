@@ -23,11 +23,13 @@
 ```
 ├── docker-compose.yml      # входной контейнер traefik
 ├── traefik/traefik.yml     # шаблон статической конфигурации (рендерится при старте)
-├── traefik/dynamic/        # bootstrap-роутер, security-заголовки, VPN-маршруты (hot-reload)
+├── traefik/dynamic/        # роутеры и middleware: bootstrap, security-заголовки, Access (hot-reload)
+├── traefik/dynamic-templates/  # шаблоны с ${...}: логин-возврат приложений, сайт по IP
 ├── access/                 # защита от обхода Cloudflare Access
 │   ├── systemd/            #   ipset-диапазоны CF и правило DOCKER-USER (юниты, таймер)
 │   └── verifier/           #   forwardAuth-сервис проверки Access-JWT (Node, без зависимостей)
-├── softether/              # VPN-сервер SoftEther (compose, systemd-юниты, шаблон секретов)
+├── softether/              # VPN-сервер SoftEther (docs/vpn.md)
+├── docs/                   # vpn.md, backups.md
 ├── .env.example            # шаблон настроек (секреты — в .env, не в git)
 ├── scripts/
 │   ├── install.sh          # идемпотентная установка на Ubuntu
@@ -35,10 +37,7 @@
 │   ├── install-vpn.sh      # идемпотентная установка варианта «сайты за VPN»
 │   ├── check-vpn.sh        # диагностика VPN-варианта (read-only)
 │   ├── install-access-guard.sh   # защита от обхода Access (диапазоны CF + недельный таймер)
-│   ├── install-access-verify.sh  # проверка Access-JWT на входе (forwardAuth)
-│   ├── install-vpn-trigger.sh    # флаг разрешения VPN для Windows (vpnwatch, vpn-window)
-│   ├── vpn-window                # команда флага: -2, -1, 0 или минуты
-│   └── windows/Check-VpnFlag.ps1 # минутная проверка флага на Windows: SoftEther + AnyDesk
+│   └── install-access-verify.sh  # проверка Access-JWT на входе (forwardAuth)
 ├── examples/stub-site/     # сайт-заглушка для проверки
 └── examples/vpn-site-windows/  # эталон сайта на Windows за VPN
 ```
@@ -147,6 +146,50 @@ networks:
 - значение `Host(...)` должно быть уникальным на сервере (при дубле Traefik логирует
   конфликт, и поведение зависит от порядка обнаружения);
 - TLS-метки сайтам не нужны: certresolver и домены заданы по умолчанию на входе.
+
+## Сайт по IP
+
+Если Traefik не видит сайт в docker-сети (контейнер на этой же машине, но не в
+сети `proxy`; сайт на другой машине, доступный по VPN-адресу) — подключите его
+файловым маршрутом в `traefik/dynamic/`. Traefik смотрит каталог (`watch: true`),
+изменение применяется без перезапуска:
+
+```yaml
+# traefik/dynamic/site1.yml
+http:
+  routers:
+    site1-vpn:
+      rule: "Host(`site1.ваш-домен`)"
+      service: site1-vpn
+  services:
+    site1-vpn:
+      loadBalancer:
+        servers:
+          - url: "http://<ip сайта>:<порт>"
+```
+
+Правила:
+
+- имя роутера и сервиса совпадает и уникально на сервере;
+- `Host(...)` уникален, поддомен — один уровень (`site1.ваш-домен` — да,
+  `a.b.ваш-домен` — нет);
+- TLS и редирект HTTP→HTTPS берутся с entrypoint — отдельные TLS-настройки
+  не нужны;
+- сайты на одной машине используют один адрес и разные порты;
+- нужна проверка Access-JWT — добавьте `middlewares: [cf-access-verify@file]`
+  (см. «Доступ только для своих»).
+
+Проверка с хоста и из контейнера Traefik (путь реального трафика):
+
+```bash
+curl -sS http://<ip сайта>:<порт>/ -o /dev/null -w '%{http_code}\n'
+docker compose exec -T traefik wget -qO- --timeout=5 http://<ip сайта>:<порт>/ >/dev/null \
+  && echo "traefik -> site OK" || echo "traefik -> site FAIL"
+curl -sS https://site1.ваш-домен/ -o /dev/null -w '%{http_code}\n'    # ожидание: 200
+```
+
+Подробности — в [`docs/vpn.md`](docs/vpn.md) (сайты за VPN, адреса) и
+[`docs/backups.md`](docs/backups.md) (бэкапы).
 
 ## Доступ только для своих: Cloudflare Access (Zero Trust)
 
@@ -291,6 +334,18 @@ Cookie-значение передаётся в URL один раз (клиен�
 должен быть закрыт тем же Access (иначе это открытая выдача сессии), а его
 домен и redirect-путь прописываются в приложении Access. Без Access
 (обычный сайт без CF) путь-возврат не нужен вовсе — клиент ходит напрямую.
+
+Где это настроено:
+
+- маршрут, редирект и whitelist — `traefik/dynamic/app-callback.yml` (роутер
+  `sitehub-app-callback` на `/__app/callback`: `cf-access-verify` ->
+  `redirectRegex` на схему клиента; параметр `redirect` обязан быть в списке
+  `APP_CALLBACK_REDIRECTS` из `.env` — шаблон рендерится при старте);
+- в приложении Access `/__app/callback` покрыт тем же wildcard-поддоменом,
+  что и сайты, — отдельного приложения заводить не нужно.
+
+Получается одна настройка на всё: в `.env` перечисляете схемы своих клиентов,
+и путь-возврат готов.
 
 Для мобильного клиента (Android) та же схема: приложение регистрирует
 intent-filter на свою URI-схему, после входа Access браузер открывает
@@ -519,429 +574,6 @@ DOMAIN=ваш-домен docker compose up -d
 сертификатом; `http://` редиректит на `https://`. Удаление примера:
 `docker compose down` из каталога `examples/stub-site`.
 
-## Сайты за VPN (SoftEther)
-
-Вариант для сайтов, которые работают на Windows-машине за NAT (например, за
-MikroTik): машина подключается к SoftEther-серверу на Ubuntu исходящим
-соединением, получает постоянный адрес в VPN `10.77.77.0/24`, а Traefik
-маршрутизирует к её сайтам через туннель. Сайты на Ubuntu продолжают работать
-как раньше — варианты не конфликтуют.
-
-```
-Windows (за NAT)                      Ubuntu (публичный IP)
-┌───────────────────┐                ┌─────────────────────────────────────┐
-│ SoftEther Client  │ ── TCP/8443 ─▶ │ softether: хаб REMOTE, local bridge │
-│ 10.77.77.21       │ ◀── VPN (L2) ─ │ tap_vpn 10.77.77.1/24               │
-│ Docker Desktop    │                │ traefik → vpn-sites.yml             │
-│ site1 :8080       │ ◀───────────── │   http://10.77.77.21:8080           │
-└───────────────────┘                └─────────────────────────────────────┘
-```
-
-### Установка на Ubuntu
-
-На сервере с уже установленным SiteHub:
-
-```bash
-sudo ./scripts/install-vpn.sh
-```
-
-Скрипт **идемпотентен**: каждый шаг пропускается, если уже выполнен. Что он делает:
-
-1. **Preflight** (до изменений): root, Docker, docker-сеть `proxy`, свободный порт
-   `8443/tcp` (занят — выход с именем процесса; при работающем контейнере
-   `softether` — SKIP).
-2. **Секреты**: создаёт `softether/.env` (права 600, в git не попадает; шаблон —
-   `softether/.env.example`) и **один раз** печатает сгенерированный пароль
-   `VPN_USER_PASSWORD` — сохраните его для Windows.
-3. **systemd-юниты**: `sitehub-vpn-tap.service` создаёт `tap_vpn`
-   (`10.77.77.1/24`, MTU 1400) до старта Docker; `sitehub-vpn-net.service`
-   добавляет правила iptables после старта Docker. Скрипты ставятся в
-   `/usr/local/sbin/`, юниты — в `/etc/systemd/system/`.
-4. **Firewall**: `ufw allow 8443/tcp` (только добавление).
-5. **SoftEther**: хаб `REMOTE`, пользователь `site1` с адресом `10.77.77.21`,
-   SecureNAT с DHCP (`10.77.77.100–200`), единственный TCP-слушатель `8443`
-   (443/992/1194/5555 удалены), UDP выключен; сертификат сервера сохраняется в
-   `softether/data/server.cer`.
-6. **Мост**: контейнер `softether` (host net, `restart: unless-stopped`,
-   `softether/compose.yaml`) и local bridge `REMOTE ↔ tap_vpn`.
-
-Если Traefik установлен до появления file provider, один раз примените изменения
-входного контейнера (ro-монтирование `traefik/dynamic`):
-
-```bash
-docker compose up -d
-```
-
-Добавление ещё одного сайта-хоста (например, второй Windows-машины): адрес —
-внутри `10.77.77.0/24`, вне DHCP-пула `10.77.77.100–200`, не `.1` и не `.254`:
-
-```bash
-sudo ./scripts/install-vpn.sh add-user site2 10.77.77.22
-```
-
-Скрипт напомнит добавить маршрут в `traefik/dynamic/vpn-sites.yml`.
-
-### Настройка Windows
-
-1. Установите **SoftEther VPN Client** и создайте подключение (**New Connection
-   Setting**):
-   - **Host Name** — `IP-сервера`, **Port Number** — `8443`;
-   - **Virtual Hub Name** — `REMOTE`;
-   - **User Name** — `site1`, **Password** — `VPN_USER_PASSWORD` из вывода
-     `install-vpn.sh` (или из `softether/.env`).
-2. **Сертификат сервера (pinning)**: скопируйте `softether/data/server.cer` с
-   Ubuntu на Windows; в свойствах подключения включите **Always Verify Server
-   Certificate** и зарегистрируйте перенесённый сертификат через **Specify
-   Individual Cert**. Сертификат самоподписанный — отключать проверку не следует,
-   pinning защищает от подмены сервера.
-3. **Ускорение UDP — выключить**: в **Advanced Settings** включите флаг
-   **Disable UDP Acceleration** (по умолчанию флаг снят, ускорение разрешено).
-4. **Автоподключение**: выберите подключение в VPN Client Manager и нажмите
-   **Set as Startup Connection** в меню **Connect**; при необходимости включите
-   **Reconnection Endless (Keep VPN Session Always)**.
-5. Проверьте, что SoftEther-адаптер получил адрес `10.77.77.21` (DHCP по note
-   пользователя); шлюз и DNS клиенту не выдаются.
-
-**Docker Desktop.** Сайты — обычные контейнеры, но порт должен публиковаться на
-**все интерфейсы**, а не на `127.0.0.1`: Traefik подключается к адресу
-`10.77.77.21`, а не к localhost Windows-машины. Готовый пример —
-`examples/vpn-site-windows/`:
-
-```yaml
-services:
-  site1:
-    image: nginx:alpine
-    container_name: vpn-site1
-    restart: unless-stopped
-    ports:
-      - "8080:80"          # на все интерфейсы; не 127.0.0.1
-    volumes:
-      - ./index.html:/usr/share/nginx/html/index.html:ro
-```
-
-Деплой (из каталога примера на Windows):
-
-```bash
-docker compose up -d
-```
-
-**Windows Firewall.** Разрешите входящие на порт сайта только с `10.77.77.1`
-(адрес tap после MASQUERADE на Ubuntu) — в PowerShell от администратора:
-
-```powershell
-New-NetFirewallRule `
-  -Name "SiteHub-VPN-Site1" `
-  -DisplayName "SiteHub: site1 from VPN" `
-  -Direction Inbound -Action Allow -Protocol TCP `
-  -LocalPort 8080 `
-  -RemoteAddress 10.77.77.1 `
-  -Profile Any
-```
-
-**Автозапуск.** VPN-клиент поднимает стартовое подключение при загрузке Windows;
-Docker Desktop запускается только после входа пользователя, поэтому включите
-автологин. Альтернатива — Docker Engine в WSL2 (запускается как служба, без
-Docker Desktop).
-
-### Маршрут в Traefik
-
-На Ubuntu добавьте запись в `traefik/dynamic/vpn-sites.yml` — файл смонтирован в
-Traefik ro, `watch: true` подхватывает изменения без перезапуска:
-
-```yaml
-http:
-  routers:
-    site1-vpn:
-      rule: "Host(`site1.ваш-домен`)"
-      service: site1-vpn
-  services:
-    site1-vpn:
-      loadBalancer:
-        servers:
-          - url: "http://10.77.77.21:8080"
-```
-
-Правила:
-
-- имя роутера и сервиса (`site1-vpn`) должно быть уникальным на сервере;
-- значение `Host(...)` уникально; поддомен — один уровень (`site1.ваш-домен` —
-  да, `a.b.ваш-домен` — нет);
-- TLS и редирект HTTP→HTTPS наследуются с entrypoint — отдельные TLS-настройки
-  не нужны;
-- сайты на одном Windows-хосте используют один адрес (`10.77.77.21`) и разные
-  порты.
-
-### Проверка
-
-С Ubuntu — доступность сайта внутри VPN:
-
-```bash
-curl -sS http://10.77.77.21:8080/ -o /dev/null -w '%{http_code}\n'    # ожидание: 200
-```
-
-Из контейнера Traefik — это тот же путь, что у реального трафика (ловит
-случай «с хоста видно, а Traefik — нет»: не поднят tap, нет правил или в
-контейнере закэширован ICMP «сеть недоступна»):
-
-```bash
-docker compose exec -T traefik wget -qO- --timeout=5 http://10.77.77.21:8080/ >/dev/null \
-  && echo "traefik -> site OK" || echo "traefik -> site FAIL"
-```
-
-Снаружи — через Traefik:
-
-```bash
-curl -sS https://site1.ваш-домен/ -o /dev/null -w '%{http_code} %{ssl_verify_result}\n'    # ожидание: 200 0
-```
-
-Общая диагностика VPN-варианта (read-only, код 1 при FAIL; проверяет и
-доступность сайтов с хоста, и из контейнера Traefik):
-
-```bash
-sudo ./scripts/check-vpn.sh
-```
-
-### Диагностика
-
-`check-vpn.sh` проверяет контейнер `softether`, `tap_vpn` и адрес, local bridge,
-слушатель `8443`, правила iptables, ufw, сессии/DHCP и доступность сайтов из
-`traefik/dynamic/vpn-sites.yml` — как с хоста, так и из контейнера `traefik`
-(второй путь и есть путь реального трафика); каждая строка — `OK`/`WARN`/`FAIL`
-с подсказкой.
-
-Логи:
-
-```bash
-docker logs softether    # сервер, мост, подключения клиентов
-docker logs traefik      # маршрутизация и ошибки в vpn-sites.yml
-```
-
-Сессии и выдачи DHCP внутри контейнера (hub-команды, пароль — `VPN_HUB_PASSWORD`
-из `softether/.env`):
-
-```bash
-sudo docker exec softether vpncmd localhost:8443 /SERVER /HUB:REMOTE /PASSWORD:'<пароль хаба>' /CMD:"SessionList"
-sudo docker exec softether vpncmd localhost:8443 /SERVER /HUB:REMOTE /PASSWORD:'<пароль хаба>' /CMD:"DhcpTable"
-```
-
-### Обновление
-
-```bash
-docker compose -f softether/compose.yaml pull && docker compose -f softether/compose.yaml up -d
-```
-
-Повторный `sudo ./scripts/install-vpn.sh` также идемпотентен и не затрагивает
-Ubuntu-сайты.
-
-### Откат
-
-```bash
-# 1. Остановить и удалить контейнер SoftEther:
-docker compose -f softether/compose.yaml down
-
-# 2. Остановить юниты: их ExecStop снимет правила iptables и удалит tap_vpn:
-sudo systemctl disable --now sitehub-vpn-tap.service sitehub-vpn-net.service
-
-# 3. Удалить юниты и скрипты:
-sudo rm /etc/systemd/system/sitehub-vpn-tap.service /etc/systemd/system/sitehub-vpn-net.service
-sudo rm /usr/local/sbin/sitehub-vpn-tap /usr/local/sbin/sitehub-vpn-net
-sudo systemctl daemon-reload
-
-# 4. Закрыть порт:
-sudo ufw delete allow 8443/tcp
-```
-
-Если юниты уже удалены, а правила или `tap_vpn` остались, удалите их вручную:
-
-```bash
-sudo iptables -D DOCKER-USER -i tap_vpn -j ACCEPT
-sudo iptables -D DOCKER-USER -o tap_vpn -j ACCEPT
-sudo iptables -t nat -D POSTROUTING -s <подсеть proxy> -d 10.77.77.0/24 -o tap_vpn -j MASQUERADE
-sudo iptables -t mangle -D FORWARD -p tcp --tcp-flags SYN,RST SYN -o tap_vpn -j TCPMSS --clamp-mss-to-pmtu
-sudo iptables -t mangle -D FORWARD -p tcp --tcp-flags SYN,RST SYN -i tap_vpn -j TCPMSS --clamp-mss-to-pmtu
-sudo ip link del tap_vpn
-```
-
-Удалите (или закомментируйте) записи VPN-сайтов в `traefik/dynamic/vpn-sites.yml`.
-Ubuntu-сайты при откате не затрагиваются; файлы `softether/.env`, `softether/data/`,
-`softether/logs/` можно удалить, если вариант больше не нужен.
-
-## VPN по требованию (флаг разрешения)
-
-Дополнительный режим к схеме [«Сайты за VPN»](#сайты-за-vpn-softether): вторая
-Windows-машина держит SoftEther-подключение только пока на Ubuntu есть
-разрешение, а в аварийной ситуации включает службу AnyDesk (`-2`), а на
-обычных значениях держит её остановленной и `Disabled`. Сайты на Ubuntu не
-затрагиваются.
-
-```
-Ubuntu /var/lib/vpn-trigger/win2.until   Windows №2
-0                                        VPN отключён; служба AnyDesk остановлена и Disabled
--1                                       VPN включён постоянно; служба AnyDesk остановлена и Disabled
--2                                       VPN не меняется; служба AnyDesk запущена
-1..240 минут                             VPN включён до указанного времени; служба AnyDesk остановлена и Disabled
-```
-
-Задачу на Windows (`scripts/windows/Check-VpnFlag.ps1`) Планировщик запускает
-раз в минуту; она читает флаг по SSH под пользователем `vpnwatch` и кэширует
-последнее успешно полученное значение. Если SSH недоступен, действует кэш:
-`-1` продолжает держать VPN, `-2` — службу AnyDesk.
-
-### Ubuntu
-
-```bash
-sudo ./scripts/install-vpn-trigger.sh
-```
-
-Скрипт идемпотентен и:
-
-1. создаёт `/var/lib/vpn-trigger/win2.until` со значением `0` (существующее
-   значение не меняет);
-2. ставит команду `/usr/local/sbin/vpn-window`;
-3. заводит пользователя `vpnwatch` без пароля и с оболочкой `/bin/sh` — ему
-   разрешён только вход по ключу и только чтение флага.
-
-Публичный ключ с Windows (`C:\ProgramData\VpnTrigger\id_ed25519.pub`)
-добавляется одной командой:
-
-```bash
-sudo ./scripts/install-vpn-trigger.sh add-key 'ssh-ed25519 AAAA... win2-vpn-trigger'
-```
-
-Скрипт сам добавит ограничение
-`restrict,command="/usr/bin/cat /var/lib/vpn-trigger/win2.until"` и выставит
-права `root:vpnwatch 640`. Если в SSH включён `AllowUsers` или `AllowGroups`,
-он предупредит: добавьте `vpnwatch` в список и перезагрузите SSH.
-
-### Windows
-
-Однократная подготовка Windows (каталог, ключ, `ssh_config`, `known_hosts`,
-права `SYSTEM` на приватный ключ) — по гайду «SoftEther VPN по запросу»,
-части IV–VII. В `C:\ProgramData\VpnTrigger` положите `Check-VpnFlag.ps1` из
-`scripts/windows/`; профиль SoftEther должен называться как
-`$VpnConnectionName` (по умолчанию `Ubuntu-Backup`).
-
-На Windows должен быть установлен AnyDesk **как служба** — любым установщиком,
-по любому пути:
-
-```powershell
-Get-Service AnyDesk | Select-Object Name,Status,StartType
-```
-
-Скрипт службу не устанавливает и не удаляет: он только запускает её на `-2`
-и останавливает/переводит в `Disabled` на остальных значениях.
-
-#### Служба AnyDesk
-
-- `-2`: если служба `Disabled`, скрипт переводит её в `Manual`, запускает и
-  проверяет `Running`. VPN не трогает.
-- `0`, `-1` и минуты: скрипт останавливает службу и переводит её в `Disabled`;
-  дальше VPN работает по флагу (`-1` — постоянно, `0` — выключен, минуты —
-  окно).
-- Служба управляется по имени `AnyDesk`, путь установки не важен. Если у
-  кастомного клиента другое имя — поправьте `$AnyDeskService` в начале
-  `Check-VpnFlag.ps1`.
-- Если службы нет: на `-2` в журнал пишется ошибка, на остальных значениях
-  скрипт просто не трогает AnyDesk.
-- Пароль unattended-доступа задайте один раз в AnyDesk (Settings → Access →
-  Unattended Access). Служба работает без залогиненного пользователя, в том
-  числе на экране входа.
-
-#### Если SSH недоступен 10 минут
-
-Если чтение флага по SSH падает (например, `ssh: connect to host ...:
-Connection timed out`), скрипт запоминает время первой ошибки в
-`C:\ProgramData\VpnTrigger\ssh-failure-since.txt`. Пока сбой длится меньше
-10 минут, используется последний успешно прочитанный флаг из
-`allowed-until.txt` (без кэша — `0`).
-
-После 10 минут непрерывных ошибок эффективный флаг считается равным `-2`:
-скрипт запускает службу AnyDesk и один раз пишет в журнал
-`SSH unavailable for N minutes; using emergency -2`. VPN при этом не трогается.
-
-При первом успешном чтении флага файлы `ssh-failure-since.txt` и
-`ssh-emergency.active` удаляются, в журнал пишется
-`SSH restored; using flag <значение>`, и скрипт действует по фактическому
-флагу. Удалить эти файлы вручную — сбросить таймер.
-
-#### Таймаут SSH: AdGuard VPN
-
-Если ошибка чтения флага — таймаут (`Connection timed out` или `Timeout:
-ssh.exe`), с первой же минуты скрипт делает два шага от залогиненного
-пользователя:
-
-```
-C:\Program Files\AdGuardVpn\AdguardVpn.Launcher.exe
-# через 10 секунд:
-C:\Program Files\AdGuardVpn\AdguardVpn.Launcher.exe /customProtocol "adguardvpn:connect_to_preferred"
-```
-
-Для этого создаются две одноразовые задачи: `SiteHub-AdGuardVpnLaunch`
-(лаунчер без аргументов) и `SiteHub-AdGuardVpnConnect` (с URI), обе с
-`-LogonType Interactive` (консоль или RDP). Если залогиненного пользователя
-нет, AdGuard-попытка пропускается, в журнал пишется причина; остальная логика
-продолжается. Первая попытка — на первом таймауте, затем не чаще раза в
-10 минут; время последней попытки хранится в
-`C:\ProgramData\VpnTrigger\adguard-last-attempt.txt`. При переходе в `-2`
-(10 минут ошибок) попытка выполняется принудительно и дальше повторяется
-каждые 10 минут, пока SSH не восстановится. При первом успешном чтении флага
-обе задачи и файл времени удаляются. Если лаунчер не найден, в журнал пишется
-причина, остальная логика продолжается.
-
-Через 10 минут недоступности SSH включается аварийный `-2` (служба AnyDesk),
-и в этот момент AdGuard-попытка выполняется принудительно — эти механизмы
-работают совместно.
-
-#### Общая задача-триггер
-
-Затем зарегистрируйте задачу от `SYSTEM` раз в минуту (PowerShell от
-администратора):
-
-```powershell
-$Action = New-ScheduledTaskAction `
-  -Execute "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" `
-  -Argument '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\ProgramData\VpnTrigger\Check-VpnFlag.ps1"'
-
-$EveryMinute = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
-  -RepetitionInterval (New-TimeSpan -Minutes 1)
-
-$Settings = New-ScheduledTaskSettingsSet -StartWhenAvailable `
-  -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Seconds 45) `
-  -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-
-Register-ScheduledTask -TaskName "SoftEther-VpnTrigger" `
-  -Action $Action -Trigger @($EveryMinute, (New-ScheduledTaskTrigger -AtStartup)) `
-  -Settings $Settings `
-  -Principal (New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest) `
-  -Force
-```
-
-Перед первым запуском разрешите окно, иначе задача сразу отключит VPN:
-
-```bash
-sudo vpn-window 60
-```
-
-### Использование
-
-```bash
-sudo vpn-window 60    # разрешить на час
-sudo vpn-window 120   # продлить: срок считается от текущего момента
-sudo vpn-window -1    # включить навсегда (автоотключение выключено)
-sudo vpn-window -2    # аварийный режим: запустить службу AnyDesk
-sudo vpn-window 0     # выключить VPN; службу AnyDesk остановить и Disabled
-```
-
-- `-2` не трогает состояние VPN: запускает службу `AnyDesk`. Если она была
-  `Disabled`, скрипт переводит её в `Manual` и запускает.
-- `-1`, `0` и минуты останавливают службу `AnyDesk` и переводят её в
-  `Disabled`; дальше VPN работает по флагу. Служба управляется по имени,
-  путь установки не важен.
-- Срок из `1..240` не продлевается сам; истечение разрешения разрывает
-  активную RDP-сессию.
-- Время на Ubuntu и Windows должно быть синхронизировано.
-- Журнал Windows: `C:\ProgramData\VpnTrigger\watch.log`.
-
 ## Дашборд Traefik (опционально)
 
 По умолчанию дашборд выключен. Чтобы включить его **только за BasicAuth**:
@@ -985,131 +617,6 @@ sudo ufw delete allow 80/tcp && sudo ufw delete allow 443/tcp
 ```
 
 Переход на новую мажорную версию Traefik выполняйте осознанно, по
-[миграционному гайду](https://doc.traefik.io/traefik\/migration/).
+[миграционному гайду](https://doc.traefik.io/traefik/migration/).
 
-## Бэкапы сайтов
-
-Проекты на этой машине (`duosave`, `PinSaver`, `memsave`, `soundsave`) снимают
-инкрементальные бэкапы сами; `backup_all.ps1` только запускает их и уносит новые архивы на
-шару. Скрипт ничего не знает о конкретных путях и проектах — всё задано в `.env` (образец
-блока — в `.env.example`), поэтому новый проект добавляется одной строкой.
-
-```ini
-SITEHUB_BACKUP_DEST=\\10.77.77.11\backup
-SITEHUB_BACKUP_PYTHON=C:\Python\python.exe
-
-# <каталог на шаре>=<репозиторий> | <куда пишутся архивы> | <файл состояния> | <команда> [| --since]
-SITEHUB_BACKUP_duosave=C:\0GitHub\duosave | data\backups\incremental | backup-state.json | docker compose exec duosave python -m duosave backup | --since
-SITEHUB_BACKUP_soundsave=C:\0GitHub\soundsave | backup | state.json | soundsave backup | --since
-```
-
-- Имя переменной после `SITEHUB_BACKUP_` — это каталог на шаре.
-- Строки обрабатываются в том порядке, в котором написаны.
-- Пятое поле `--since` нужно только инструментам, чей первый инкрементальный бэкап требует
-  дату отсчёта: скрипт подставит её из самого свежего архива — локального или уже лежащего
-  на шаре, — так что первый архив не окажется всей библиотекой.
-- Команда разбивается по пробелам, поэтому путь с пробелами внутри неё не поддерживается.
-
-### Что делает прогон
-
-1. Читает `.env`. Нет файла, нет `SITEHUB_BACKUP_DEST` или ни одной строки проекта — предупреждение
-   и выход.
-2. **Проверяет шару.** Недоступна — прогон заканчивается сразу: ни бэкапов, ни локальных архивов,
-   которые некуда деть.
-3. Ждёт Docker Desktop до двух минут (при входе по RDP он обычно ещё поднимается). Не дождался —
-   предупреждает и идёт дальше, чтобы не страдали проекты без Docker.
-4. Запускает команду бэкапа в каталоге проекта.
-5. Копирует на шару только те `*.zip` и `*.json`, которых там ещё нет (`robocopy /XO`): одинаковые
-   пропускаются. Нет нового — не копируется ничего.
-6. **Только когда отработали все проекты**, пишет в лог
-   `All new archives are on the share: it is safe to disconnect it now.` — с этого момента шару
-   можно отключать: дальше идёт только локальная работа.
-7. Затем по тем проектам, где что-то скопировалось, схлопывает локальные инкременты в один
-   `merged-*.zip` (`squash_backups.py --delete`). Сквош намеренно идёт после всех заливок, чтобы
-   не держать шару подключённой, пока он считает. Если копирование где-то сломалось — сквоша нет
-   и строка выше не печатается: удаляется только то, что подтверждённо уехало на шару.
-
-`merged-*` на шару не отправляется никогда: это та же информация, и второй раз гонять её по SMB
-незачем. Шара сама складывает свою цепочку недельной задачей (см. ниже), поэтому восстановление
-с любой стороны — это `full` + последний `merged-*` + инкременты после него. Лог — `backup_all.log`
-рядом со скриптом, обрезается после 5 МБ; при недоступной шаре код выхода 0 и предупреждение в логе.
-
-### Задача планировщика
-
-`install_backup_task.ps1` регистрирует задачу `SiteHub backups` от текущего пользователя (иначе
-нет ни сохранённых credentials к шаре, ни Docker Desktop) с двумя триггерами: вход в систему и
-разблокировка сессии — то есть и новый вход по RDP, и переподключение к уже открытой сессии.
-Запускать от администратора, скрипт сам запрашивает повышение.
-
-### Сквош инкрементов
-
-`squash_backups.py <каталог> [--delete] [--max-size-mb 5120]` собирает все инкременты каталога в
-один архив: последняя версия каждого файла, свежая база, `deleted.txt` с учётом повторно
-добавленных файлов, плюс `merge-manifest.json` со списком источников. Архив больше лимита (по
-умолчанию 5 ГиБ) не растёт: он запечатывается, а следующий сквош начинает новый рядом. Источники
-удаляются только с `--delete` и только после CRC-проверки результата.
-
-На приёмной машине (той, что держит шару) это отдельная недельная задача:
-
-```powershell
-$script = 'C:\sitehub\squash_backups.py'
-$run = 'duosave','pinsave','memsave','soundsave' | ForEach-Object {
-    "& 'C:\Python\python.exe' '$script' '\\10.77.77.11\backup\$_' --delete"
-}
-$action = New-ScheduledTaskAction -Execute 'powershell.exe' `
-    -Argument "-NoProfile -ExecutionPolicy Bypass -Command `"$($run -join '; ')`""
-$trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At 3am
-Register-ScheduledTask 'SiteHub squash' -Action $action -Trigger $trigger -Force
-```
-
-## Troubleshooting
-
-| Симптом | Причина и решение |
-|---|---|
-| `install.sh` падает: «port 80/443 is already in use» | Порт занят другим процессом (имя показано). Освободите порт и запустите снова |
-| В логах traefik: `unable to solve challenge` / сертификат не выпускается | Неверный `CF_DNS_API_TOKEN` или у токена нет прав `Zone — DNS — Edit` на вашу зону. Исправьте `.env`, затем `docker compose up -d` и повторите `install.sh` |
-| `check.sh`: FAIL «acme.json is missing or empty» | Сертификат запрашивается при старте (bootstrap-роутер); проверьте `docker logs traefik` — типовая причина: неверный `CF_DNS_API_TOKEN` |
-| Ошибка rate-limit от Let's Encrypt | Упрётесь в лимиты при экспериментах. Поставьте `LE_CA_SERVER` в staging-значение (см. комментарий в `.env.example`), `docker compose up -d`, устраните причину, верните production-значение |
-| `check.sh`: WARN «wildcard DNS does not resolve» | Нет записи `A: * → IP` в Cloudflare, либо она ещё не распропагировалась, либо включён оранжевый proxy-режим: нужен DNS only для прямого режима, а при Cloudflare Access WARN ожидаем (см. «Доступ только для своих») |
-| Сайт открывается без входа, хотя приложение Access создано | Запись не проксируется (серое облачко): трафик идёт мимо Cloudflare. Включите оранжевое облачко у записи `*` |
-| Письмо с кодом One-time PIN не приходит | Адрес не добавлен в Allow-политику приложения (Cloudflare не отправляет письма «чужим» и не сообщает об этом) либо почтовый фильтр режет `noreply@notify.cloudflare.com` — добавьте его в allowlist |
-| «This One-Time PIN has already been used» | Код одноразовый и живёт 10 минут; сканеры почты иногда «используют» его первыми. Нажмите **Request new code** |
-| Сайт виден всем, хотя политика настроена | В политике Include → **Everyone** или только **Login Methods → One-time PIN** — Access пускает любого. Ограничьте правило списком **Emails** |
-| Сайт открывается по `IP:443` напрямую, минуя Access | Закройте 80/443 диапазонами Cloudflare: `sudo ./scripts/install-access-guard.sh` (см. «Чтобы Access не обошли напрямую») |
-| После установки защиты сайты недоступны снаружи | Запись `*` не проксируется через Cloudflare — трафик идёт напрямую, и правило его не пропускает. Включите оранжевое облачко; временно снять защиту: `sudo ./scripts/install-access-guard.sh remove` |
-| Диапазоны Cloudflare не обновляются | `journalctl -u sitehub-cf-ips-refresh.service`: при ошибке загрузки наборы не меняются, старые диапазоны продолжают работать. Ручной запуск: `sudo systemctl start sitehub-cf-ips-refresh.service` |
-| Правило пропало после `systemctl restart docker` | Возвращается автоматически (юнит привязан к `docker.service`); если нет — `sudo systemctl restart sitehub-cf-ips.service` |
-| После включения защиты отвалился другой сервис (VPN и т.п.) | Правило ограничивает только опубликованные 80/443 входного контейнера. Проверьте счётчики сработавших правил: `sudo iptables -L DOCKER-USER -v -n`, и что публикует спорный порт: `sudo iptables -t nat -S DOCKER \| grep <порт>`. Если защита ставилась старой версией — просто повторите `sudo ./scripts/install-access-guard.sh`: устаревшее правило удаляется автоматически |
-| Сайт отдаёт 401 «missing Cf-Access-Jwt-Assertion header» | Запрос дошёл до Traefik минуя Cloudflare Access. Локальная проверка с `https://localhost/` так и должна отвечать — токена в этом пути нет, это ожидаемо. Если это в браузере через домен: проверьте, что запись проксируется (`dig +short stub.ваш-домен` возвращает адреса Cloudflare, а не IP сервера) и что приложение Access покрывает этот поддомен (Bypass-политика токена не добавляет); публичному сайту метка `cf-access-verify@file` не нужна |
-| Сайт открывается сразу, без страницы входа, хотя включена глобальная проверка | Скорее всего жива сессия Access (cookie `CF_Authorization`, срок — Session duration приложения). Откройте сайт в приватном окне — должна появиться страница входа; прервать сессии сразу: Zero Trust → **Team & Resources** → **Users** → **Revoke**. Признак, что защита работает: при заходе в `docker logs cf-access-verify` появляется `allow ... <email>` |
-| Сайт отдаёт 403 «invalid Access JWT: ...» | Причина в тексте ответа и в `docker logs cf-access-verify`: `unexpected audience` — в `access/verifier/.env` AUD другого приложения; `unknown signing key` — не тот team domain; `token expired` — сессия истекла, обновите страницу |
-| Все сайты отдают 500 после включения проверки Access-JWT | Контейнер `cf-access-verify` не запущен (проверка fail-closed): `docker ps -a`, `docker logs cf-access-verify`; перезапуск: `docker compose -f access/verifier/compose.yaml up -d` |
-| `install-access-verify.sh` падает: «could not load the signing keys» | Неверный `TEAM_DOMAIN` в `access/verifier/.env` или сервер не может достучаться до `*.cloudflareaccess.com`; исправьте и повторите |
-| Cloudflare отдаёт 522 (origin недоступен) | CF не может подключиться к 443 на сервере: проверьте `docker ps` (traefik healthy), что фильтр Cloudflare не пуст (`sudo ipset list cloudflare4`, счётчики `sudo iptables -L DOCKER-USER -v -n`), `sudo ufw status` и что запись поддомена проксируется и указывает на IP сервера |
-| Сайт отдаёт 404 | Неизвестный Host: проверьте метку `Host(...)` и что контейнер подключён к сети `proxy` (`docker inspect <контейнер>`) |
-| Сайт отдаёт 503 | Контейнер сайта не запущен или не отвечает на указанном в метке порту: `docker ps`, `docker logs <сайт>` |
-| Два сайта конфликтуют | Дубль значения `Host(...)` в метках: найдите `docker inspect` обоих и исправьте; конфликт виден в `docker logs traefik` |
-| После reboot что-то не поднялось | Не должно случаться: Docker включён на boot, traefik — `restart: unless-stopped`. Проверьте `./scripts/check.sh` и `docker ps -a` |
-| Windows-машина offline или VPN отвалился | 503 только на её сайтах — это штатно, Ubuntu-сайты работают. Проверьте питание/сон Windows-машины и автоподключение VPN |
-| Сайт на Windows недоступен из VPN | Порт опубликован на `127.0.0.1` — в compose сайта укажите `ports: "8080:80"` (все интерфейсы) |
-| Сайт на Windows недоступен из VPN (порт опубликован) | Windows Firewall блокирует входящие: добавьте правило для порта с `-RemoteAddress 10.77.77.1` (см. раздел «Сайты за VPN (SoftEther)») |
-| DHCP не выдал адрес VPN-адаптеру | Задайте статический адрес на SoftEther-адаптере: `10.77.77.21`, маска `255.255.255.0`, шлюз и DNS не указывать |
-| Крупные файлы через VPN-сайт загружаются медленно или обрываются | MTU/фрагментация в туннеле: `tap_vpn` — 1400, MSS clamp включён; при проблемах уменьшите MTU адаптера на Windows |
-| После `systemctl restart docker` VPN-сайты отдают 503 | Правила iptables потеряны: `sudo systemctl restart sitehub-vpn-net.service`; проверка — `sudo ./scripts/check-vpn.sh` |
-| С сервера сайт на Windows открывается, а через поддомен — 502/504 | Traefik (контейнер) не может дойти до VPN-адреса, хотя хост может: у трафика из docker-сети другой путь. Проверьте правила для tap: `sudo iptables -S DOCKER-USER \| grep tap_vpn` (должны быть ACCEPT в обе стороны) и `sudo iptables -t nat -S POSTROUTING \| grep 10.77.77.0`; восстановить: `sudo systemctl restart sitehub-vpn-net.service`. Если из контейнера видно `Network unreachable`, хотя маршрут в контейнере есть — сбросьте кэш негативных маршрутов: `docker compose exec -T traefik ip route flush cache` (или пересоздайте traefik) |
-
-## Приёмочный чек-лист
-
-Проверьте после установки (соответствует критериям успеха проекта):
-
-- [ ] Установка на сервере: `sudo ./scripts/install.sh` — traefik healthy, сертификат
-      `*.<домен>` выпущен, `curl https://<домен>` отвечает по валидному TLS (404 допустим),
-      HTTP редиректит на HTTPS.
-- [ ] Идемпотентность: повторный `sudo ./scripts/install.sh` завершается кодом 0 без изменений.
-- [ ] Сосуществование: уже работавшие на сервере контейнеры не затронуты; при занятом порте 80
-      скрипт падает **до** внесения изменений.
-- [ ] Сайт-заглушка: `https://stub.<домен>` открывается с валидным сертификатом ≤ ~1 минуты
-      после деплоя, `http://` редиректит.
-- [ ] Отказ бэкенда: `docker compose stop` у заглушки → 503; `start` → снова работает.
-- [ ] Диагностика: `./scripts/check.sh` — все пункты OK, включая остаток срока сертификата.
-- [ ] Перезагрузка: после `sudo reboot` HTTPS и маршрутизация восстанавливаются сами.
+Бэкапы сайтов — [`docs/backups.md`](docs/backups.md), VPN — [`docs/vpn.md`](docs/vpn.md).

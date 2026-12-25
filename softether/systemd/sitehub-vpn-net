@@ -57,8 +57,8 @@ ensure_masquerade_rules() {
   fi
   local subnet
   for subnet in "${PROXY_SUBNETS[@]}"; do
-    if ! iptables -t nat -C POSTROUTING -s "$subnet" -d 10.77.77.0/24 -o tap_vpn -j MASQUERADE 2>/dev/null; then
-      iptables -t nat -A POSTROUTING -s "$subnet" -d 10.77.77.0/24 -o tap_vpn -j MASQUERADE
+    if ! iptables -t nat -C POSTROUTING -s "$subnet" -d 192.168.0.0/24 -o tap_vpn -j MASQUERADE 2>/dev/null; then
+      iptables -t nat -A POSTROUTING -s "$subnet" -d 192.168.0.0/24 -o tap_vpn -j MASQUERADE
     fi
   done
 }
@@ -70,8 +70,8 @@ remove_masquerade_rules() {
   fi
   local subnet
   for subnet in "${PROXY_SUBNETS[@]}"; do
-    if iptables -t nat -C POSTROUTING -s "$subnet" -d 10.77.77.0/24 -o tap_vpn -j MASQUERADE 2>/dev/null; then
-      iptables -t nat -D POSTROUTING -s "$subnet" -d 10.77.77.0/24 -o tap_vpn -j MASQUERADE
+    if iptables -t nat -C POSTROUTING -s "$subnet" -d 192.168.0.0/24 -o tap_vpn -j MASQUERADE 2>/dev/null; then
+      iptables -t nat -D POSTROUTING -s "$subnet" -d 192.168.0.0/24 -o tap_vpn -j MASQUERADE
     fi
   done
 }
