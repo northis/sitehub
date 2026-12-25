@@ -358,7 +358,7 @@ Access уже пустил запрос. Поэтому привязка зад�
    middlewares:
      sitehub-app-callback-redirect-sound:
        redirectRegex:
-         regex: "^https?://[^/]+/__app/callback\\?redirect=(soundmini://callback)(&.*)?$"
+         regex: "^https?://[^/]+/__app/callback\\?redirect=(appschema://callback)(&.*)?$"
    ```
 
 3. `traefik/dynamic/` — обычный динамический конфиг Traefik (`watch: true`),
