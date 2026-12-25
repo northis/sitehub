@@ -1,3 +1,0 @@
-- `sitehub-app-callback-auth` вынесен в отдельный общий шаблон `traefik/dynamic-templates/app-callback-auth.yml` — копируется один раз на все сайты.
-- `sitehub-app-callback-redirect` теперь свой на сайт (`sitehub-app-callback-redirect-<site>`), иначе второй сайт перетирал бы чужой redirect со своей схемой.
-- README и `.env.example`: обновлены шаги настройки коллбека (два файла и имена middleware).
