@@ -1,7 +1,8 @@
 # Native-app login callback (see the README section about non-browser
 # clients). This is a per-site copy template: copy it to
-# traefik/dynamic/app-callback.yml and edit Host(...) and the scheme. A file
-# copied as-is matches nothing (placeholder host).
+# traefik/dynamic/app-callback-<site>.yml and edit Host(...), the scheme and
+# the redirect middleware name. A file copied as-is matches nothing
+# (placeholder host).
 #
 # After Cloudflare Access lets the request through, the browser login of a
 # native client returns to the client by its URI scheme with the
@@ -14,6 +15,13 @@
 # scheme in `redirectRegex` is that site's scheme. That is the binding - not
 # a .env variable. A site without its own copy has no callback: its
 # /__app/callback goes to the site as usual.
+#
+# The auth middleware is shared and defined once in
+# traefik/dynamic/app-callback-auth.yml (copy that template once, next to
+# this file). Only the redirect middleware is per site: it carries the
+# scheme literal, so each site needs its own middleware name
+# (sitehub-app-callback-redirect-<site>) - otherwise a second site's copy
+# overwrites the first site's middleware.
 #
 # Shared alternative (one scheme list for all sites): copy this file to
 # traefik/dynamic/ and remove Host(...), then list the schemes in .env as
@@ -36,22 +44,15 @@ http:
       service: noop@internal
       middlewares:
         - sitehub-app-callback-auth@file
-        - sitehub-app-callback-redirect@file
+        - sitehub-app-callback-redirect-site1@file
   middlewares:
-    # Requires the verifier container (sudo ./scripts/install-access-verify.sh).
-    sitehub-app-callback-auth:
-      forwardAuth:
-        address: "http://cf-access-verify:4180/"
-        trustForwardHeader: false
-        authRequestHeaders:
-          - "Cf-Access-Jwt-Assertion"
-    sitehub-app-callback-redirect:
+    sitehub-app-callback-redirect-site1:
       redirectRegex:
         # Query parameters of the original request (the CF_Authorization
         # token) are appended to the replacement by Traefik, so the target
         # ends up as <scheme>://callback?token=<CF_Authorization>.
-        # The literal is the site's scheme; the shared variant uses the
-        # ${APP_CALLBACK_REDIRECTS} placeholder instead (from .env).
+        # The literal is this site's scheme - it binds the callback to the
+        # Host(...) above.
         regex: "^https?://[^/]+/__app/callback\\?redirect=(app1://callback)(&.*)?$"
         replacement: "${1}"
         permanent: false

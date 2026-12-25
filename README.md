@@ -338,24 +338,31 @@ Cookie-значение передаётся в URL один раз (клиен�
 Access уже пустил запрос. Поэтому привязка задаётся **не переменной, а файлом
 конкретного сайта**:
 
-1. Скопируйте шаблон в рабочий каталог динамики:
+1. Скопируйте оба шаблона в рабочий каталог динамики — auth один раз на все
+   сайты, redirect — по одному файлу на сайт:
 
    ```bash
-   cp traefik/dynamic-templates/app-callback.yml traefik/dynamic/app-callback.yml
+   cp traefik/dynamic-templates/app-callback-auth.yml traefik/dynamic/app-callback-auth.yml
+   cp traefik/dynamic-templates/app-callback.yml      traefik/dynamic/app-callback-sound.yml
    ```
 
-2. Впишите в `Host(...)` нужный поддомен, а в `redirectRegex` — схему этого
-   сайта. Например, для `sound.ваш-домен`:
+2. В `app-callback-sound.yml` впишите в `Host(...)` поддомен, в `redirectRegex`
+   — схему этого сайта, а имя redirect-middleware сделайте своим
+   (`sitehub-app-callback-redirect-sound`), чтобы не перекрыть чужой файл:
 
    ```yaml
-         rule: "Host(`sound.ваш-домен`) && Path(`/__app/callback`)"
-         ...
-         redirectRegex:
-           regex: "^https?://[^/]+/__app/callback\\?redirect=(soundmini://callback)(&.*)?$"
+   routers:
+     sound-app-callback:
+       rule: "Host(`sound.ваш-домен`) && Path(`/__app/callback`)"
+       middlewares: [sitehub-app-callback-auth@file, sitehub-app-callback-redirect-sound@file]
+   middlewares:
+     sitehub-app-callback-redirect-sound:
+       redirectRegex:
+         regex: "^https?://[^/]+/__app/callback\\?redirect=(soundmini://callback)(&.*)?$"
    ```
 
 3. `traefik/dynamic/` — обычный динамический конфиг Traefik (`watch: true`),
-   файл подхватывается без перезапуска.
+   файлы подхватываются без перезапуска.
 
 Что из этого следует:
 
@@ -364,8 +371,12 @@ Access уже пустил запрос. Поэтому привязка зад�
   уходит в сам сайт как обычный путь;
 - **какая схема** — литерал в `redirectRegex` этого же файла: чужой домен в
   редирект не попадёт, потому что на нём такого маршрута нет;
-- **без файла** — коллбека нет вовсе; шаблон в `dynamic-templates/` сам ничего
-  не маршрутизирует (в нём подстановочный `Host`).
+- **общий auth** — `sitehub-app-callback-auth` определён один раз в
+  `app-callback-auth.yml`; в per-site файлах только ссылка на него. Свой
+  `redirect`-middleware нужен на каждый сайт: в нём схема этого сайта, и
+  одинаковое имя перетёрло бы соседний файл;
+- **без файла** — коллбека нет вовсе; шаблоны в `dynamic-templates/` сами
+  ничего не маршрутизируют.
 
 Общий вариант: те же строки, но **без `Host`** и со схемой-плейсхолдером
 `${APP_CALLBACK_REDIRECTS}` (разворачивается из `.env` при старте контейнера) —

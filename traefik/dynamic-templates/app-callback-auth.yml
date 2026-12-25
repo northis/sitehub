@@ -1,0 +1,21 @@
+# Shared Access check for the native-app login callback (see the README
+# section about non-browser clients).
+#
+# This is a template: copy it to traefik/dynamic/app-callback-auth.yml once,
+# next to the per-site callback files (traefik/dynamic/app-callback-<site>.yml).
+# One definition serves every site; per-site files reference it as
+# sitehub-app-callback-auth@file and only carry their own redirect scheme.
+#
+# Requires the verifier container: sudo ./scripts/install-access-verify.sh.
+# Without it the middleware answers 500 - if the verifier is not installed,
+# drop the sitehub-app-callback-auth@file entry from the router's
+# middlewares instead of replacing this address.
+
+http:
+  middlewares:
+    sitehub-app-callback-auth:
+      forwardAuth:
+        address: "http://cf-access-verify:4180/"
+        trustForwardHeader: false
+        authRequestHeaders:
+          - "Cf-Access-Jwt-Assertion"

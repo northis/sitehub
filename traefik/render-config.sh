@@ -40,11 +40,11 @@ sed -e 's|${DOMAIN}|'"$DOMAIN"'|g' \
 
 for tmpl in /etc/traefik/dynamic-templates/*.yml; do
   [ -e "$tmpl" ] || continue
-  # app-callback.yml is a copy template for one site (the scheme is a
-  # literal): a site's copy is placed in traefik/dynamic/ by hand, so it is
-  # not rendered from here.
+  # app-callback.yml / app-callback-auth.yml are copy templates for one site
+  # (scheme literal): a site's copy is placed in traefik/dynamic/ by hand, so
+  # they are not rendered from here.
   case "$tmpl" in
-    */app-callback.yml) continue ;;
+    */app-callback.yml|*/app-callback-auth.yml) continue ;;
   esac
   sed -e 's|${APP_CALLBACK_REDIRECTS}|'"$APP_CALLBACK_REDIRECTS"'|g' \
       "$tmpl" > "${DEST}/$(basename "$tmpl")"
