@@ -1,0 +1,3 @@
+- Коллбек логин-возврата теперь привязан к сайту: скопируйте `traefik/dynamic-templates/app-callback.yml` в `traefik/dynamic/app-callback.yml` и укажите в `Host(...)` поддомен и в `redirectRegex` схему этого сайта — остальные сайты `/__app/callback` не получат.
+- `APP_CALLBACK_REDIRECTS` в `.env` оставлен только для общего варианта (роутер без `Host`) — одна схема на все сайты; в `.env.example` это пояснено.
+- В README добавлен пошаговый шаг «скопировать шаблон в `traefik/dynamic/`» и объяснение, как схема связывается с конкретным сайтом.

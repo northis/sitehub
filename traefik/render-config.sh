@@ -21,9 +21,9 @@ else
   CF_ACCESS_VERIFY_MIDDLEWARE=""
 fi
 
-# Native-app login callback (see the README section about non-browser
-# clients): the redirect whitelist is a regex alternation of the schemes
-# and hosts listed in .env. An empty list renders a pattern that never
+# Native-app login callback, shared variant (see the README section about
+# non-browser clients): the redirect whitelist is a regex alternation of the
+# schemes listed in .env. An empty list renders a pattern that never
 # matches, so the callback answers 400 instead of redirecting anywhere.
 if [ -n "${APP_CALLBACK_REDIRECTS:-}" ]; then
   APP_CALLBACK_REDIRECTS="$(printf '%s' "$APP_CALLBACK_REDIRECTS" \
@@ -40,6 +40,12 @@ sed -e 's|${DOMAIN}|'"$DOMAIN"'|g' \
 
 for tmpl in /etc/traefik/dynamic-templates/*.yml; do
   [ -e "$tmpl" ] || continue
+  # app-callback.yml is a copy template for one site (the scheme is a
+  # literal): a site's copy is placed in traefik/dynamic/ by hand, so it is
+  # not rendered from here.
+  case "$tmpl" in
+    */app-callback.yml) continue ;;
+  esac
   sed -e 's|${APP_CALLBACK_REDIRECTS}|'"$APP_CALLBACK_REDIRECTS"'|g' \
       "$tmpl" > "${DEST}/$(basename "$tmpl")"
 done

@@ -1,28 +1,36 @@
 # Native-app login callback (see the README section about non-browser
-# clients). This file is a template: ${APP_CALLBACK_REDIRECTS} is replaced
-# by traefik/render-config.sh at container start from the .env value.
+# clients). This is a per-site copy template: copy it to
+# traefik/dynamic/app-callback.yml and edit Host(...) and the scheme. A file
+# copied as-is matches nothing (placeholder host).
 #
 # After Cloudflare Access lets the request through, the browser login of a
 # native client returns to the client by its URI scheme with the
 # CF_Authorization cookie in the query string:
 #
-#   https://<domain>/__app/callback?redirect=<scheme>://callback
+#   https://<site>/__app/callback?redirect=<scheme>://callback
 #     -> 302 <scheme>://callback?token=<CF_Authorization>
 #
-# APP_CALLBACK_REDIRECTS is a space-separated list of allowed redirect
-# targets (for example "app1://callback app2://callback"). The `redirect`
-# parameter must match it; an empty list renders a pattern that never
-# matches, so the callback answers 400 instead of redirecting anywhere.
+# The callback belongs to ONE site: Host(...) names it, and the literal
+# scheme in `redirectRegex` is that site's scheme. That is the binding - not
+# a .env variable. A site without its own copy has no callback: its
+# /__app/callback goes to the site as usual.
 #
-# The route is served by the Traefik entry point itself (noop@internal),
-# so the site does not take part in the login. Access already let the
-# request through to reach this router, so the router must be covered by
-# the Access application for the domain.
+# Shared alternative (one scheme list for all sites): copy this file to
+# traefik/dynamic/ and remove Host(...), then list the schemes in .env as
+# APP_CALLBACK_REDIRECTS (space-separated). Then /__app/callback is handled
+# on every site of the domain and any listed scheme is accepted on any of
+# them. Do not mix: with a Host-less router active, the per-site Host(...)
+# no longer restricts anything.
+#
+# The route is served by the Traefik entry point itself (noop@internal), so
+# the site takes no part in the login. Access already let the request through
+# to reach this router, so the router must be covered by the Access
+# application for the domain.
 
 http:
   routers:
-    sitehub-app-callback:
-      rule: "Path(`/__app/callback`)"
+    site1-app-callback:
+      rule: "Host(`site1.foodomain.com`) && Path(`/__app/callback`)"
       priority: 1000
       entryPoints: [websecure]
       service: noop@internal
@@ -30,6 +38,7 @@ http:
         - sitehub-app-callback-auth@file
         - sitehub-app-callback-redirect@file
   middlewares:
+    # Requires the verifier container (sudo ./scripts/install-access-verify.sh).
     sitehub-app-callback-auth:
       forwardAuth:
         address: "http://cf-access-verify:4180/"
@@ -41,6 +50,8 @@ http:
         # Query parameters of the original request (the CF_Authorization
         # token) are appended to the replacement by Traefik, so the target
         # ends up as <scheme>://callback?token=<CF_Authorization>.
-        regex: "^https?://[^/]+/__app/callback\\?redirect=(${APP_CALLBACK_REDIRECTS})(&.*)?$"
+        # The literal is the site's scheme; the shared variant uses the
+        # ${APP_CALLBACK_REDIRECTS} placeholder instead (from .env).
+        regex: "^https?://[^/]+/__app/callback\\?redirect=(app1://callback)(&.*)?$"
         replacement: "${1}"
         permanent: false
