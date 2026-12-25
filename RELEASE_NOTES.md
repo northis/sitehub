@@ -1,4 +1,0 @@
-- README сокращён до маршрутизации сайтов на поддомены: VPN и бэкапы вынесены в `docs/vpn.md` и `docs/backups.md`, убраны Troubleshooting и чек-лист.
-- Новый раздел «Сайт по IP» и шаблон `traefik/dynamic-templates/site-by-ip.yml`: файловый маршрут для контейнера вне сети `proxy` и для сайта на другой машине по VPN-адресу.
-- Настроенный шаблон логин-возврата `traefik/dynamic-templates/app-callback.yml` и переменная `APP_CALLBACK_REDIRECTS`: 302 на URI-схему клиента с `CF_Authorization`.
-- `.env.example` и документация обезличены: абстрактные проекты и стандартные адреса `192.168.0.*`; VPN-подсеть в скриптах — `192.168.0.0/24`.
