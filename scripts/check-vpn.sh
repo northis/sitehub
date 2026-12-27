@@ -277,7 +277,7 @@ check_site_from_traefik() {
   if docker exec "$TRAEFIK_CONTAINER" wget -qO- --timeout=5 "$url" >/dev/null 2>&1; then
     report OK "traefik-vpn" "${url} is reachable from the '${TRAEFIK_CONTAINER}' container"
   else
-    report FAIL "traefik-vpn" "${url} is not reachable from '${TRAEFIK_CONTAINER}' (the host-side check can still pass); see README, 'Сайты за VPN' and Troubleshooting"
+    report FAIL "traefik-vpn" "${url} is not reachable from '${TRAEFIK_CONTAINER}' (the host-side check can still pass); see docs/vpn.md"
   fi
 }
 

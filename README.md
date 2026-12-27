@@ -1,664 +1,113 @@
 # SiteHub
 
-Входной контейнер для сервера Ubuntu: [Traefik](https://traefik.io/) v3 терминирует HTTPS,
-автоматически выпускает и продлевает wildcard-сертификат Let's Encrypt для всех поддоменов
-вашего домена и подключает новые сайты-контейнеры **без правок конфигурации и перезапусков**.
+**English** | [Русский](README.ru.md)
 
-```
-                 Интернет
-                    │
-   Cloudflare DNS:  A *.ваш-домен → IP сервера   (одна разовая запись; для Access — проксируется)
-                    │
-           ┌────────▼─────────┐
-           │ traefik (SiteHub) │  :80 → редирект :443
-           │ Let's Encrypt     │  :443 TLS, сертификат *.ваш-домен
-           │ автообнаружение   │  (DNS-01 через Cloudflare API)
-           └───┬────┬────┬────┘
-               │    │    │     docker-сеть "proxy"
-            site1 site2 siteN  (контейнеры сайтов из других репозиториев)
-```
+SiteHub publishes your sites on one domain over HTTPS from an Ubuntu server.
+It runs [Traefik](https://traefik.io/) v3, which gets a Let's Encrypt
+certificate for all subdomains and renews it automatically. You add a site
+without a restart of SiteHub.
 
-## Структура репозитория
-
-```
-├── docker-compose.yml      # входной контейнер traefik
-├── traefik/traefik.yml     # шаблон статической конфигурации (рендерится при старте)
-├── traefik/dynamic/        # роутеры и middleware: bootstrap, security-заголовки, Access (hot-reload)
-├── traefik/dynamic-templates/  # шаблоны с ${...}: логин-возврат приложений, сайт по IP
-├── access/                 # защита от обхода Cloudflare Access
-│   ├── systemd/            #   ipset-диапазоны CF и правило DOCKER-USER (юниты, таймер)
-│   └── verifier/           #   forwardAuth-сервис проверки Access-JWT (Node, без зависимостей)
-├── softether/              # VPN-сервер SoftEther (docs/vpn.md)
-├── docs/                   # vpn.md, backups.md
-├── .env.example            # шаблон настроек (секреты — в .env, не в git)
-├── scripts/
-│   ├── install.sh          # идемпотентная установка на Ubuntu
-│   ├── check.sh            # диагностика (read-only)
-│   ├── install-vpn.sh      # идемпотентная установка варианта «сайты за VPN»
-│   ├── check-vpn.sh        # диагностика VPN-варианта (read-only)
-│   ├── install-access-guard.sh   # защита от обхода Access (диапазоны CF + недельный таймер)
-│   └── install-access-verify.sh  # проверка Access-JWT на входе (forwardAuth)
-├── examples/stub-site/     # сайт-заглушка для проверки
-└── examples/vpn-site-windows/  # эталон сайта на Windows за VPN
+```mermaid
+flowchart LR
+    user([Visitor]) -->|"HTTPS :443"| traefik
+    subgraph server["Ubuntu server"]
+        traefik["SiteHub (Traefik)<br/>certificate *.example.com"]
+        local["Site in a container"]
+        vpn["SoftEther VPN server"]
+        traefik -->|"1. Docker network"| local
+        traefik -->|"3. built-in VPN"| vpn
+    end
+    traefik -->|"2. LAN or your own VPN"| lan["Site on another machine"]
+    vpn --> remote["Site on a machine behind NAT"]
 ```
 
-## Требования
+## Quick start
 
-- Сервер Ubuntu (поддерживается 24.04 LTS) с публичным IP; свободные порты **80** и **443**.
-- Домен с DNS на **Cloudflare**.
-- API-токен Cloudflare с минимальными правами:
-  1. Откройте <https://dash.cloudflare.com/profile/api-tokens> → **Create Token**.
-  2. Шаблон **Edit DNS** → Permissions: `Zone — DNS — Edit`.
-  3. Zone Resources: **только ваш домен** (не All zones).
-  4. Скопируйте токен — он понадобится для `.env`.
-- Email для аккаунта Let's Encrypt (уведомления о проблемах с сертификатами).
+The result is a test site at `https://stub.example.com`. In all commands,
+replace `example.com` with your domain.
 
-## Установка
+**You need:**
+
+- a server with Ubuntu 24.04, a public IP address, and free ports 80 and 443
+- a domain that uses Cloudflare DNS
+
+### 1. Create the DNS record
+
+In Cloudflare, open your domain, then **DNS → Records → Add record**:
+
+| Type | Name | Content | Proxy status |
+| --- | --- | --- | --- |
+| A | `*` | public IP address of the server | DNS only (grey cloud) |
+
+This one record is sufficient for all future sites.
+
+### 2. Create the API token
+
+SiteHub uses the token to get the certificate.
+
+1. Open https://dash.cloudflare.com/profile/api-tokens and click
+   **Create Token**.
+2. Select the **Edit zone DNS** template.
+3. In **Zone Resources**, select only your domain.
+4. Create the token and copy it.
+
+### 3. Install SiteHub
+
+> **Warning:** the script enables the `ufw` firewall and opens only ports 22,
+> 80, and 443. If your SSH uses a different port, first run
+> `sudo ufw allow <port>/tcp`, or you will lose access to the server.
+
+Run on the server:
 
 ```bash
+sudo apt update && sudo apt install -y git jq dnsutils
 git clone https://github.com/northis/sitehub
 cd sitehub
-chmod +x ./scripts/install.sh
-sudo ./scripts/install.sh
+sudo bash scripts/install.sh
 ```
 
-Скрипт **идемпотентен**: каждый шаг пропускается, если уже выполнен, — безопасный
-повторный запуск в любой момент. Гарантии: существующие Docker-контейнеры не
-перезапускаются, конфигурация Docker-демона не меняется, правила ufw только
-добавляются. Если `.env` отсутствует, скрипт создаст его интерактивно
-(спросит `DOMAIN`, `LE_EMAIL`, `CF_DNS_API_TOKEN`; права файла — 600).
+The script asks for the domain, your email for Let's Encrypt, and the token.
+Then it installs Docker if necessary, starts Traefik, and waits for the
+certificate.
 
-Что делает скрипт:
+If your hosting provider has its own firewall, open TCP ports 80 and 443 there
+too.
 
-1. **Preflight** (до любых изменений): порты 80/443 свободны (иначе — выход с именем
-   процесса), `.env` заполнен, мягкая проверка wildcard-DNS.
-2. Docker — устанавливает только если отсутствует (официальный apt-репозиторий).
-3. ufw — разрешает `OpenSSH`, `80/tcp`, `443/tcp`; включает, только если ещё не активен.
-4. Создаёт docker-сеть `proxy`.
-5. Поднимает traefik (`docker compose up -d`), ждёт healthy-статуса и выпуска
-   wildcard-сертификата `*.<ваш-домен>` (запрос сертификата запускает
-   bootstrap-роутер в `traefik/dynamic/bootstrap.yml`, сайты для этого не нужны).
-
-### Разовая DNS-запись
-
-В панели Cloudflare создайте запись (один раз на домен):
-
-| Тип | Имя | Содержимое |
-|---|---|---|
-| A | `*` | публичный IP сервера |
-| A | `@` | публичный IP сервера (опционально, для apex-домена) |
-
-Proxy-статус (оранжевое облачко) — **DNS only** (серое), чтобы трафик шёл напрямую
-на сервер. После этого новые поддомены DNS-действий **не требуют**.
-
-Если вы планируете закрывать сайты через Cloudflare Access, запись `*` должна
-быть **проксируемой** (оранжевое облачко) — см. раздел «Доступ только для
-своих». В этом режиме `check.sh` показывает WARN по DNS — это ожидаемо.
-
-## Добавление сайта
-
-Новый сайт — это контейнер из любого репозитория, подключённый по простому контракту:
-внешняя сеть `proxy` + три метки. Ничего в SiteHub менять и перезапускать не нужно —
-Traefik подхватит сайт за несколько секунд (hot-plug).
-
-Минимальный `docker-compose.yml` сайта:
-
-```yaml
-services:
-  site1:
-    image: myrepo/site1:latest   # любой HTTP-сервис (без TLS внутри)
-    restart: unless-stopped
-    networks:
-      - proxy
-    labels:
-      traefik.enable: "true"
-      traefik.http.routers.site1.rule: "Host(`site1.ваш-домен`)"
-      traefik.http.services.site1.loadbalancer.server.port: "8080"
-    # ports: НЕ указывать — внешний трафик приходит только через Traefik
-
-networks:
-  proxy:
-    external: true
-```
-
-Деплой: `docker compose up -d` — и сайт доступен на `https://site1.ваш-домен`.
-
-Если сайт приватный и вы включили проверку Access-JWT на входе (см. «Доступ
-только для своих»), добавьте четвёртую метку — без неё проверка не применится:
-
-```yaml
-      traefik.http.routers.site1.middlewares: "cf-access-verify@file"
-```
-
-Что гарантирует Traefik каждому подключённому сайту:
-
-- валидный wildcard-сертификат Let's Encrypt (автопродление, действий не требует);
-- редирект всех HTTP-запросов на HTTPS (301/308);
-- HSTS (`Strict-Transport-Security`: год, включая поддомены) на всех сайтах;
-- заголовки `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`,
-  `X-Forwarded-Port` — приложение должно их учитывать (например, для https-ссылок);
-- 503, пока контейнер сайта не запущен, и автоматическое восстановление после запуска.
-
-Ограничения:
-
-- wildcard-сертификат покрывает **один уровень** поддоменов: `site1.ваш-домен` — да,
-  `a.b.ваш-домен` — нет;
-- значение `Host(...)` должно быть уникальным на сервере (при дубле Traefik логирует
-  конфликт, и поведение зависит от порядка обнаружения);
-- TLS-метки сайтам не нужны: certresolver и домены заданы по умолчанию на входе.
-
-## Сайт по IP
-
-Если Traefik не видит сайт в docker-сети (контейнер на этой же машине, но не в
-сети `proxy`; сайт на другой машине, доступный по VPN-адресу) — подключите его
-файловым маршрутом в `traefik/dynamic/`. Traefik смотрит каталог (`watch: true`),
-изменение применяется без перезапуска:
-
-```yaml
-# traefik/dynamic/site1.yml
-http:
-  routers:
-    site1-vpn:
-      rule: "Host(`site1.ваш-домен`)"
-      service: site1-vpn
-  services:
-    site1-vpn:
-      loadBalancer:
-        servers:
-          - url: "http://<ip сайта>:<порт>"
-```
-
-Правила:
-
-- имя роутера и сервиса совпадает и уникально на сервере;
-- `Host(...)` уникален, поддомен — один уровень (`site1.ваш-домен` — да,
-  `a.b.ваш-домен` — нет);
-- TLS и редирект HTTP→HTTPS берутся с entrypoint — отдельные TLS-настройки
-  не нужны;
-- сайты на одной машине используют один адрес и разные порты;
-- нужна проверка Access-JWT — добавьте `middlewares: [cf-access-verify@file]`
-  (см. «Доступ только для своих»).
-
-Проверка с хоста и из контейнера Traefik (путь реального трафика):
-
-```bash
-curl -sS http://<ip сайта>:<порт>/ -o /dev/null -w '%{http_code}\n'
-docker compose exec -T traefik wget -qO- --timeout=5 http://<ip сайта>:<порт>/ >/dev/null \
-  && echo "traefik -> site OK" || echo "traefik -> site FAIL"
-curl -sS https://site1.ваш-домен/ -o /dev/null -w '%{http_code}\n'    # ожидание: 200
-```
-
-Подробности — в [`docs/vpn.md`](docs/vpn.md) (сайты за VPN, адреса) и
-[`docs/backups.md`](docs/backups.md) (бэкапы).
-
-## Доступ только для своих: Cloudflare Access (Zero Trust)
-
-Опциональный режим: сайты можно закрыть от посторонних **беспарольной
-авторизацией** [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/)
-(Zero Trust). Проверка входа происходит на сети Cloudflare, **до сервера**:
-Traefik и сайт об авторизации не знают и по-прежнему доверяют любому запросу,
-который до них дошёл. Пока пользователь не вошёл, запрос до контейнера сайта
-просто не доходит — менять сайты не нужно.
-
-```
-Браузер → Cloudflare (Access: вход, политика) → Traefik → сайт
-                ↑ без входа не пропускает      ↑ об авторизации не знает
-```
-
-- вход **без пароля**: пользователь вводит свой email и получает одноразовый
-  код письмом (One-time PIN) — пароль не создаётся и не хранится;
-- доступ — только у адресов из политики: вы и те, кого вы добавите;
-- wildcard-приложение покрывает все поддомены сразу — новые сайты защищены
-  автоматически;
-- бесплатный план Zero Trust — до 50 пользователей.
-
-### Как это работает
-
-Access — identity-aware proxy: Cloudflare пропускает к серверу только запросы
-с действующей сессией Access, остальные получают страницу входа. Сайт
-продолжает получать обычные HTTP-запросы и о защите не знает (при желании он
-может прочитать email вошедшего из заголовка `Cf-Access-Jwt-Assertion`, но
-это не обязательно).
-
-Условие — **проксируемая DNS-запись** (оранжевое облачко): Access видит только
-трафик, проходящий через сеть Cloudflare. При сером облачке запросы идут
-напрямую на сервер, и Access их не касается.
-
-Wildcard-сертификат это не ломает: Let's Encrypt выпускается через DNS-01 (не
-HTTP-01), проксирование ему не мешает. Проверьте, что режим шифрования зоны —
-**Full (strict)** (**SSL/TLS → Overview**): Cloudflare будет проверять
-сертификат на сервере, а не игнорировать его.
-
-### Включение
-
-1. **Проксируйте запись**: в Cloudflare включите оранжевое облачко у записи
-   `A *` (см. «Разовая DNS-запись»).
-2. **Создайте организацию Zero Trust**: Dashboard → **Zero Trust**, задайте
-   team name и план (Free).
-3. **Добавьте беспарольный вход**: Zero Trust → **Integrations** →
-   **Identity providers** → **Add new identity provider** → **One-time PIN**.
-   Новым организациям Cloudflare по умолчанию включает вход через аккаунт
-   Cloudflare — его можно оставить, но беспарольный вход даёт именно
-   One-time PIN.
-4. **Создайте приложение**: Zero Trust → **Access controls** →
-   **Applications** → **Create new application** → **Self-hosted and private**:
-   - **Public hostname**: Subdomain `*`, Domain `ваш-домен` — покроет все
-     текущие и будущие поддомены. Чтобы закрыть только отдельные сайты,
-     укажите конкретный поддомен (`site1`);
-   - **Policy**: Action **Allow**, Include → **Emails** — ваш адрес (по адресу
-     на строку);
-   - **Login methods**: включите **One-time PIN**;
-   - **Session duration**: например, `24 hours` — как часто придётся входить
-     заново.
-5. **Включите deny-by-default (рекомендуется)**: Zero Trust → **Access
-   controls** → **Access settings** → **Block traffic to all domains in this
-   account**. Тогда поддомен без приложения будет закрыт (Error 1050), и новый
-   сайт не окажется публичным по ошибке. Настройка действует на **все домены
-   аккаунта Cloudflare** — публичные сайты придётся перечислить явно (ниже).
-
-Проверка: откройте `https://site1.ваш-домен` в приватном окне — вместо сайта
-должна открыться страница входа Cloudflare, после ввода кода — сайт. `curl`
-без сессии получает редирект на страницу входа:
-
-```bash
-curl -sS -o /dev/null -w '%{http_code} -> %{redirect_url}\n' https://site1.ваш-домен/
-# ожидание: 302 -> https://<team-name>.cloudflareaccess.com/...
-```
-
-### Кого пускать
-
-- **Добавить человека**: приложение → **Policies** → правило **Allow** →
-  **Include → Emails** — добавьте адрес. Письмо с кодом приходит только
-  адресам из политики; остальным страница всё равно говорит «код отправлен».
-- **Убрать человека**: удалите адрес из политики. Действующие сессии доживут
-  до конца Session duration; прервать сразу — Zero Trust → **Team &
-  Resources** → **Users** → **Revoke**.
-- **Не делайте** политику с Include → **Everyone** и не оставляйте в политике
-  только **Login Methods → One-time PIN**: так Access пустит любого, кто
-  введёт свой email.
-- Для программного доступа (скрипты, мониторинг) у Cloudflare есть
-  **service tokens** — вход в браузере не нужен.
-- Нативным приложениям (Windows/Android-клиенты) нужен токен аутентификации;
-  как его получить и вернуть в приложение — в разделе
-  [«Клиенты кроме браузера: Access и фолбэк»](#клиенты-кроме-браузера-access-и-фолбэк).
-
-
-### Клиенты кроме браузера: Access и фолбэк
-
-Браузеру и PWA Access **не нужен**: защита целиком на стороне Cloudflare, а
-сам сайт (в том числе тот, что на Windows за VPN) об авторизации ничего не
-знает — он получает обычный HTTP-запрос. Но у нативного клиента
-(Windows-приложение, Android-приложение, CLI) нет браузера, который сам держит
-сессию Access. Ему нужен токен аутентификации, иначе на закрытом сайте он
-упрётся в 302 на страницу входа.
-
-Всё ниже — про **любой сайт, проксируемый через SiteHub**: клиент не знает
-внутренностей сайта, он работает только с доменом и cookie. Сайт для этого
-менять не нужно.
-
-Два способа получить доступ:
-
-- **Браузерный вход (как у сайта).** Клиент открывает в системном браузере
-  `https://<домен>/login`; Cloudflare Access показывает страницу входа и после
-  неё ставит на домен cookie `CF_Authorization`. Дальше клиент ходит с этой
-  cookie — для Traefik и сайта это обычный запрос.
-- **Service token (без браузера).** Zero Trust → Access controls → **Service
-  auth** → Create service token; клиент шлёт `CF-Access-Client-Id` и
-  `CF-Access-Client-Secret`, браузер не нужен. Удобно для фоновых запросов
-  (обновление, синхронизация) и для клиентов, где входа в браузере нет.
-
-**Фолбэк для не-веб клиентов.** Если приложение должно уметь **явно**
-выходить и входить заново (и не хранить статический service token), одного
-браузерного входа мало: cookie `CF_Authorization` живёт на домене, и браузер
-не отдаст её стороннему приложению — ни через JS (она `HttpOnly`), ни через
-loopback-порт (другой origin, cookie туда не поедет). Поэтому после входа
-Access клиент возвращается в приложение по его URI-схеме (`<scheme>://callback`)
-с токеном в параметрах — это и есть «войти в браузере → оказаться в
-приложении». Приложение сохраняет токен защищённо (DPAPI/Credential Manager
-на Windows, Keystore на Android), при 401 просит войти снова, а кнопка
-«Выйти» стирает токен.
-
-Механика простая: на входе (Traefik) нужен небольшой путь-возврат, который
-после того, как Access пропустил запрос, отдаёт `CF_Authorization` в редиректе
-на URI-схему конкретного клиента:
-
-```
-Браузер → https://<домен>/login                 (Access пускает после входа)
-        → https://<домен>/__app/callback        (Access уже пропустил)
-        → 302 <scheme>://callback?token=<CF_Authorization>
-        → приложение сохраняет токен и ходит с ним в запросах
-```
-
-Cookie-значение передаётся в URL один раз (клиент забирает его и сразу
-сохраняет), дальше клиент шлёт `Cookie: CF_Authorization=...`.
-
-**Схема привязана к сайту, а не ко всему домену.** Один общий `/__app/callback`
-на все поддомены — это дыра: клиент сайта A получил бы cookie только сайта A,
-но редирект с чужого домена отдал бы `CF_Authorization` любого домена, куда
-Access уже пустил запрос. Поэтому привязка задаётся **не переменной, а файлом
-конкретного сайта**:
-
-1. Скопируйте оба шаблона в рабочий каталог динамики — auth один раз на все
-   сайты, redirect — по одному файлу на сайт:
-
-   ```bash
-   cp traefik/dynamic-templates/app-callback-auth.yml traefik/dynamic/app-callback-auth.yml
-   cp traefik/dynamic-templates/app-callback.yml      traefik/dynamic/app-callback-sound.yml
-   ```
-
-2. В `app-callback-sound.yml` впишите в `Host(...)` поддомен, в `redirectRegex`
-   — схему этого сайта, а имя redirect-middleware сделайте своим
-   (`sitehub-app-callback-redirect-sound`), чтобы не перекрыть чужой файл:
-
-   ```yaml
-   routers:
-     sound-app-callback:
-       rule: "Host(`sound.ваш-домен`) && Path(`/__app/callback`)"
-       middlewares: [sitehub-app-callback-auth@file, sitehub-app-callback-redirect-sound@file]
-   middlewares:
-     sitehub-app-callback-redirect-sound:
-       redirectRegex:
-         regex: "^https?://[^/]+/__app/callback\\?redirect=(appschema://callback)(&.*)?$"
-   ```
-
-3. `traefik/dynamic/` — обычный динамический конфиг Traefik (`watch: true`),
-   файлы подхватываются без перезапуска.
-
-Что из этого следует:
-
-- **какой сайт** — маршрут ограничен `Host(...)`: из 4 сайтов коллбек
-  включается только тому, кому вы его прописали; у остальных `/__app/callback`
-  уходит в сам сайт как обычный путь;
-- **какая схема** — литерал в `redirectRegex` этого же файла: чужой домен в
-  редирект не попадёт, потому что на нём такого маршрута нет;
-- **общий auth** — `sitehub-app-callback-auth` определён один раз в
-  `app-callback-auth.yml`; в per-site файлах только ссылка на него. Свой
-  `redirect`-middleware нужен на каждый сайт: в нём схема этого сайта, и
-  одинаковое имя перетёрло бы соседний файл;
-- **без файла** — коллбека нет вовсе; шаблоны в `dynamic-templates/` сами
-  ничего не маршрутизируют.
-
-Общий вариант: те же строки, но **без `Host`** и со схемой-плейсхолдером
-`${APP_CALLBACK_REDIRECTS}` (разворачивается из `.env` при старте контейнера) —
-тогда `/__app/callback` включается на **всех** сайтах домена, и любая схема из
-списка допустима на любом из них. Проще, но слабее по привязке; смешивать с
-`Host(...)`-маршрутами нельзя — бесхозный маршрут перекроет их.
-
-Путь-возврат должен быть закрыт тем же Access (иначе это открытая выдача
-сессии): сайт в `Host(...)` и так покрыт вашим приложением Access (wildcard),
-отдельного приложения заводить не нужно. Без Access (обычный сайт без CF)
-путь-возврат не нужен — клиент ходит напрямую.
-
-Для мобильного клиента (Android) та же схема: приложение регистрирует
-intent-filter на свою URI-схему, после входа Access браузер открывает
-`<scheme>://callback?token=...`, приложение забирает токен и хранит его в
-Keystore. Если платформа не даёт зарегистрировать схему — тот же токен можно
-вернуть на loopback `http://127.0.0.1:PORT/callback?token=...` (порт слушает
-само приложение на время входа); меняется только точка возврата.
-
-`CF_Authorization` проверяется только Cloudflare: сам сервер сайта её не
-читает и не проверяет, а forwardAuth-верификатор `cf-access-verify` проверяет
-только заголовок `Cf-Access-Jwt-Assertion`, который Cloudflare подставляет к
-запросу (в том числе с валидной cookie). Поэтому:
-- без Access (обычный сайт без CF, VPN-сайт без middleware) нативный клиент
-  идёт напрямую, как PWA;
-- с Access клиент обязан иметь действующую cookie или service token;
-- session duration и политика задаются в приложении Access и действуют на
-  клиент так же, как на браузер;
-- сам сайт при этом не меняется: путь-возврат — это отдельный маршрут на
-  входе (Traefik/верификатор) и настройка приложения Access, а не код сайта.
-
-**Чего фолбэк не делает.** Экспортировать `CF_Authorization` из веб-части
-нельзя: её ставит Cloudflare, до сайта она не доходит в читаемом виде
-(приходит только заголовок `Cf-Access-Jwt-Assertion`), а из JS она
-недоступна — `HttpOnly`. Экспортировать из JS можно только **собственные
-cookie сайта**, если сайт их заведёт и отдаст (например, JSON-эндпоинт вида
-`GET /api/session`). Это дополнение к пути-возврату, а не его замена: путь
-на входе даёт `CF_Authorization` для самого гейта, а свои cookie клиент
-забирает у сайта, если они появятся. Читать cookie-базу браузера (метод
-yt-dlp) — не фолбэк, а обход: это не «явный вход», и современный Chrome его
-блокирует.
-
-### Публичные сайты-исключения
-
-Если большинство сайтов приватные, а отдельные должны быть открыты всем:
-
-- проще всего не использовать wildcard-приложение, а завести приложения
-  только для приватных поддоменов;
-- либо оставить wildcard и добавить отдельное приложение для публичного
-  поддомена (`public.ваш-домен`) с политикой **Bypass** (Include → Everyone):
-  по документации Cloudflare более специфичное правило имеет приоритет, но
-  поведение стоит проверить именно в вашем аккаунте.
-
-**Bypass** полностью отключает Access для поддомена и не логирует запросы —
-для внутренних сайтов он не подходит.
-
-Если включена проверка Access-JWT на входе (см. ниже), публичный поддомен
-оставляйте **без** метки `cf-access-verify@file`, а глобальный режим проверки
-(`--global`) с публичными сайтами несовместим: у Bypass-запросов токена нет.
-
-### Чтобы Access не обошли напрямую
-
-Access защищает только трафик через Cloudflare. Сервер по-прежнему слушает
-443 на публичном IP: зная IP, можно обратиться к Traefik напрямую с нужным
-заголовком `Host` и попасть на сайт мимо Access. Закройте это, разрешив
-80/443 (опубликованные порты входного контейнера) только с диапазонов
-Cloudflare. Важно: **ufw порты Docker-контейнеров
-не фильтрует** — правило нужно в цепочке `DOCKER-USER`. Включайте после того,
-как Access настроен, а запись `*` проксируется:
-
-```bash
-chmod +x ./scripts/install-access-guard.sh   # если файл ещё не исполняемый
-sudo ./scripts/install-access-guard.sh
-```
-
-Скрипт **идемпотентен** и делает всё сам:
-
-- создаёт наборы `cloudflare4`/`cloudflare6` (ipset) и правило `DOCKER-USER`:
-  80/443 на внешнем интерфейсе доступны только с диапазонов Cloudflare (если
-  у сервера есть IPv6 и Docker управляет им — то и в `ip6tables`). Правило
-  матчит **исходный** порт назначения (до DNAT), поэтому другие сервисы на
-  сервере не затрагиваются, даже если их внутренний порт — 80 или 443
-  (например, VPN, опубликованный как `8433:443`);
-- ставит systemd-юниты: `sitehub-cf-ips.service` применяет правило при
-  загрузке и после `systemctl restart docker` (перезапуск Docker очищает
-  цепочку), а `sitehub-cf-ips-refresh.timer` **раз в неделю** (по
-  понедельникам) скачивает актуальные `ips-v4`/`ips-v6`, атомарно подменяет
-  содержимое наборов и повторно применяет правило, если оно пропало. При
-  ошибке загрузки или подозрительно коротком ответе старые диапазоны
-  остаются в силе — трафик не обрывается;
-- отказывается включаться, если запись `*` резолвится напрямую на IP сервера:
-  тогда правило отрезало бы сайты от интернета. Включите оранжевое облачко и
-  повторите; проверку можно пропустить флагом `--force`.
-
-Правило действует только на пакеты с внешнего интерфейса: SSH, VPN-сайты и
-трафик внутри Docker не затрагиваются.
-
-Проверка и откат:
-
-```bash
-systemctl list-timers sitehub-cf-ips-refresh.timer   # следующий запуск
-sudo systemctl start sitehub-cf-ips-refresh.service  # обновить сейчас
-journalctl -u sitehub-cf-ips-refresh.service         # логи обновления
-sudo ipset save cloudflare4 | head                   # текущие диапазоны
-sudo iptables -L DOCKER-USER -v -n | grep DROP       # счётчики сработавших правил
-sudo ./scripts/install-access-guard.sh remove        # снять защиту
-```
-
-Отключать защиту только через `remove`: юниты сами возвращают правило
-(например, после перезапуска Docker), поэтому `systemctl stop` — не выключатель.
-
-Проверка, что прямой доступ по IP закрыт (запускать **не на сервере**, а с любой
-внешней машины: трафик с самого сервера правило не фильтрует — он не проходит
-цепочку `FORWARD`, и проверка будет ложно-успешной):
-
-```bash
-./access/check-direct-access.sh site.ваш-домен 203.0.113.10
-```
-
-Ожидание: шаг 1 — `OK` (правило `DROP` молча роняет пакеты, поэтому именно
-таймаут, а не «connection refused»); шаг 2 — `200` (сайт) или `302` на
-`https://<team>.cloudflareaccess.com/...` (страница входа Access). Если шаг 2
-тоже не отвечает — запись не проксируется либо скрипт запущен на сервере.
-
-На сервере в этот момент видно, что сработало именно правило защиты (счётчик
-пакетов растёт):
-
-```bash
-sudo iptables -L DOCKER-USER -v -n | grep ctorigdstport
-```
-
-**Важно:** фильтр проверяет только источник запроса — что он пришёл из сети
-Cloudflare, — но не то, что посетитель прошёл Access. Кто может отправить
-запрос с CF-адреса (например, Worker в вашей же зоне), обойдёт такую защиту;
-закрывает это проверка Access-JWT ниже.
-
-### Проверка Access-JWT на входе (опционально)
-
-Cloudflare добавляет к каждому запросу, прошедшему Access, заголовок
-`Cf-Access-Jwt-Assertion`. Если проверять его на входе, запрос дойдёт до
-сайта только с действующей сессией: подпись RS256, срок действия, `iss` и
-`aud` сверяются с ключами и приложением вашей команды. Запрос с CF-адреса без
-сессии получает 401/403 — обход через Workers перестаёт работать.
-
-Установка (идемпотентно):
-
-```bash
-chmod +x ./scripts/install-access-verify.sh   # если файл ещё не исполняемый
-sudo ./scripts/install-access-verify.sh
-```
-
-Скрипт спросит **team domain** (`https://<team-name>.cloudflareaccess.com`) и
-**Application Audience (AUD)** приложения (Zero Trust → Access controls →
-Applications → Configure → Additional settings), создаст
-`access/verifier/.env`, соберёт и запустит контейнер `cf-access-verify`:
-наружу портов нет, он доступен только Traefik из docker-сети `proxy`.
-
-Дальше включите проверку на приватных сайтах — четвёртая метка на роутере
-(Traefik подхватит её без перезапуска):
-
-```yaml
-      traefik.http.routers.site1.middlewares: "cf-access-verify@file"
-```
-
-Или сразу для всех сайтов:
-
-```bash
-sudo ./scripts/install-access-verify.sh --global   # CF_ACCESS_VERIFY_GLOBAL=true
-```
-
-Глобальный режим строже, но публичные сайты-исключения (политика **Bypass**)
-начнут получать 401 — если они нужны, используйте метки.
-
-Что проверяется: подпись RS256 по публичным ключам команды
-(`https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`; кэш на час,
-перечитывается при ротации ключей), `iss`, `aud` (AUD приложения),
-`exp`/`nbf`. Клиентские заголовки в сервис проверки не передаются, а
-`Cf-Access-Authenticated-User-Email`, который сервис возвращает из
-проверенного токена, Traefik **перезаписывает** — сайт может ему доверять.
-
-Проверка и откат:
-
-```bash
-docker logs cf-access-verify    # отказы с причиной (allow/deny + email)
-# локальный запрос идёт мимо Cloudflare, поэтому 401 — это ожидаемо:
-curl -ks -o /dev/null -w '%{http_code}\n' -H "Host: site1.ваш-домен" https://localhost/
-sudo ./scripts/install-access-verify.sh remove
-```
-
-`remove` не убирает метки с сайтов: снимите их сами, иначе сайты будут
-отвечать 500 (цель middleware исчезла).
-
-### Ограничения
-
-- Access действует только на проксируемые (оранжевые) записи.
-- **Фильтр по диапазонам Cloudflare — это фильтр источника, а не проверка
-  входа.** Диапазоны общие для всех клиентов Cloudflare, и запрос из сети CF
-  такой фильтр пропустит: например, отправленный Worker'ом **в вашей же
-  зоне** (по умолчанию он обращается к своему домену напрямую к origin, минуя
-  Access — см. флаг `global_fetch_strictly_public`). Хостинг собственного
-  сайта за Cloudflare обхода не даёт: браузер посетителя подключается со
-  своего адреса, подставить чужой `Host` нельзя, `resolveOverride` работает
-  только внутри своей зоны. Дыру закрывает проверка Access-JWT на входе (см.
-  выше), а максимально строгий вариант — **Cloudflare Tunnel** (origin вообще
-  не слушает публично).
-- Wildcard `*.ваш-домен` покрывает **один уровень** поддоменов, как и
-  сертификат: `site1.ваш-домен` — да, `a.b.ваш-домен` — нет.
-- Код One-time PIN одноразовый и живёт 10 минут; письма приходят с
-  `noreply@notify.cloudflare.com` — добавьте адрес в allowlist, если почта
-  фильтрует такие письма.
-- При включённом Access `check.sh` показывает WARN по DNS: запись `*`
-  проксируется, и wildcard отвечает адресами Cloudflare, а не IP сервера, —
-  это ожидаемо.
-
-## Диагностика
-
-```bash
-./scripts/check.sh        # сводка OK/WARN/FAIL: traefik, порты, сеть, сертификат, DNS, редирект
-docker logs traefik       # логи входного контейнера
-docker logs <сайт>        # логи контейнера сайта
-docker logs cf-access-verify   # проверка Access-JWT (если установлена)
-```
-
-`check.sh` ничего не изменяет (read-only) и показывает остаток срока действия
-сертификата (WARN, если меньше 21 дня).
-
-## Пример: сайт-заглушка
-
-Для сквозной проверки после установки:
+### 4. Start the test site
 
 ```bash
 cd examples/stub-site
-DOMAIN=ваш-домен docker compose up -d
+sudo DOMAIN=example.com docker compose up -d
 ```
 
-Откройте `https://stub.ваш-домен` — страница должна открыться с валидным
-сертификатом; `http://` редиректит на `https://`. Удаление примера:
-`docker compose down` из каталога `examples/stub-site`.
+Open `https://stub.example.com`. The page must open without a certificate
+warning. If it does not, run `sudo bash scripts/check.sh` from the `sitehub`
+directory: each problem has a hint.
 
-## Дашборд Traefik (опционально)
+To remove the test site, run `sudo DOMAIN=example.com docker compose down` in
+the same directory.
 
-По умолчанию дашборд выключен. Чтобы включить его **только за BasicAuth**:
+### 5. Add your site
 
-1. Сгенерируйте хэш пароля:
-   ```bash
-   docker run --rm httpd:2.4 htpasswd -nbB admin 'ваш-пароль'
-   ```
-2. В `traefik/traefik.yml` замените `dashboard: false` на `dashboard: true`
-   (в секции `api`).
-3. В `docker-compose.yml` добавьте сервису `traefik` метки (в `$` хэша удвойте:
-   `$$` — иначе compose интерпретирует их как переменные):
-   ```yaml
-       labels:
-         traefik.enable: "true"
-         traefik.http.routers.api.rule: "Host(`traefik.ваш-домен`) && (PathPrefix(`/api`) || PathPrefix(`/dashboard`))"
-         traefik.http.routers.api.service: "api@internal"
-         traefik.http.routers.api.middlewares: "auth"
-         traefik.http.middlewares.auth.basicauth.users: "admin:$$apr1$$...ваш-хэш..."
-   ```
-4. Примените: `docker compose up -d`. Дашборд: `https://traefik.ваш-домен/dashboard/`.
+Choose where the site runs. You can use different methods for different sites
+at the same time.
 
-Никогда не включайте `api.insecure: true` на сервере с публичным IP.
+| Where the site runs | Method |
+| --- | --- |
+| In a container on the same server | [1. Docker network](docs/sites.md#1-container-on-the-same-server): add labels to the site container |
+| On a machine that the server can reach by IP: in the LAN or through your own VPN | [2. IP address](docs/sites.md#2-site-at-an-ip-address): add a route file |
+| On a machine behind NAT that the server cannot reach | [3. Built-in SoftEther VPN](docs/vpn.md): SiteHub installs the VPN server, you connect the machine to it |
 
-## Обновление и откат
+If you are not sure, start with method 1.
 
-```bash
-# Обновление в рамках линии v3.7 (образ закреплён по минорной версии):
-docker compose pull && docker compose up -d
+## Documentation
 
-# Применить изменения traefik.yml:
-docker compose up -d          # пересоздание контейнера, сертификаты сохраняются в volume
+- [Add a site](docs/sites.md): container or IP address
+- [Sites through SoftEther VPN](docs/vpn.md): a machine behind NAT
+- [Private sites](docs/access.md): sign-in through Cloudflare Access
+- [Maintenance](docs/maintenance.md): diagnostics, update, dashboard, removal
+- [Site backups](docs/backups.md): scripts for Windows
 
-# Временный останов (сертификаты сохраняются):
-docker compose down
+## License
 
-# Полное удаление (ВНИМАНИЕ: сертификат и ключ аккаунта LE будут удалены):
-docker compose down -v
-docker network rm proxy
-sudo ufw delete allow 80/tcp && sudo ufw delete allow 443/tcp
-```
-
-Переход на новую мажорную версию Traefik выполняйте осознанно, по
-[миграционному гайду](https://doc.traefik.io/traefik/migration/).
-
-Бэкапы сайтов — [`docs/backups.md`](docs/backups.md), VPN — [`docs/vpn.md`](docs/vpn.md).
+See [LICENSE](LICENSE).

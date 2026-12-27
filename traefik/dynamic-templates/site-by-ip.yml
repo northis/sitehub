@@ -19,7 +19,7 @@
 #       rule: "Host(`site1.foodomain.com`)"
 #       service: site1-app
 #       # Optional Access JWT verification (the verifier container must
-#       # be installed, see the README):
+#       # be installed, see docs/access.md):
 #       # middlewares: [cf-access-verify@file]
 #   services:
 #     site1-app:

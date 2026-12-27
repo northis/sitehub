@@ -178,7 +178,7 @@ set_global_flag() {
   if grep -q '^CF_ACCESS_VERIFY_GLOBAL=' "$ENV_FILE"; then
     sed -i "s|^CF_ACCESS_VERIFY_GLOBAL=.*|CF_ACCESS_VERIFY_GLOBAL=${value}|" "$ENV_FILE"
   else
-    printf '\n# Require a valid Cloudflare Access JWT for every site (see README).\nCF_ACCESS_VERIFY_GLOBAL=%s\n' "$value" >> "$ENV_FILE"
+    printf '\n# Require a valid Cloudflare Access JWT for every site (see docs/access.md).\nCF_ACCESS_VERIFY_GLOBAL=%s\n' "$value" >> "$ENV_FILE"
   fi
 }
 

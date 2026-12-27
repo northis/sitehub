@@ -100,7 +100,7 @@ check_proxied() {
     return
   fi
   if [ "$resolved" = "$public_ip" ]; then
-    fail "wildcard *.${DOMAIN} resolves directly to this server (${resolved}), not through Cloudflare; enabling the guard now would cut the sites off from the internet. Enable the orange cloud on the A * record (see README, 'Cloudflare Access') and re-run, or pass --force"
+    fail "wildcard *.${DOMAIN} resolves directly to this server (${resolved}), not through Cloudflare; enabling the guard now would cut the sites off from the internet. Enable the orange cloud on the A * record (see docs/access.md) and re-run, or pass --force"
   fi
   log OK "wildcard resolves through Cloudflare (${resolved}), not directly (${public_ip})"
 }
@@ -174,8 +174,7 @@ print_summary() {
   echo "- Remove: sudo ./scripts/install-access-guard.sh remove"
   echo
   echo "Note: the filter proves only that a request came from the Cloudflare"
-  echo "network, not that the visitor passed Access. See the README section"
-  echo "'Cloudflare Access', subsection 'Чтобы Access не обошли напрямую'."
+  echo "network, not that the visitor passed Access. See docs/access.md."
 }
 
 run_install() {

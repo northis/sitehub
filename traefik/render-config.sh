@@ -21,9 +21,9 @@ else
   CF_ACCESS_VERIFY_MIDDLEWARE=""
 fi
 
-# Native-app login callback, shared variant (see the README section about
-# non-browser clients): the redirect whitelist is a regex alternation of the
-# schemes listed in .env. An empty list renders a pattern that never
+# Native-app login callback, shared variant (see docs/access.md): the
+# redirect whitelist is a regex alternation of the schemes
+# listed in .env. An empty list renders a pattern that never
 # matches, so the callback answers 400 instead of redirecting anywhere.
 if [ -n "${APP_CALLBACK_REDIRECTS:-}" ]; then
   APP_CALLBACK_REDIRECTS="$(printf '%s' "$APP_CALLBACK_REDIRECTS" \

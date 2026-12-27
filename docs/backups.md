@@ -1,70 +1,72 @@
-# Бэкапы сайтов
+# Site backups
 
-Скрипты лежат в корне репозитория и запускаются на машине с данными (Windows):
-`backup_all.ps1` запускает бэкап каждого проекта и уносит новые архивы на
-шару, `squash_backups.py` схлопывает локальные инкременты в один архив,
-`install_backup_task.ps1` регистрирует задачу планировщика.
+**English** | [Русский](backups.ru.md) | [← README](../README.md)
 
-Проекты снимают инкрементальные бэкапы сами; скрипт ничего не знает о
-конкретных путях и проектах — всё задано в `.env` (образец блока — в
-`.env.example`), поэтому новый проект добавляется одной строкой:
+The scripts run on the Windows machine that stores the site data. They start
+the backup command of each project and copy new archives to a network share.
+
+```mermaid
+flowchart LR
+    task["Sign-in to Windows"] --> run["Backup of each project"]
+    run --> copy["Copy new archives<br/>to the share"]
+    copy --> squash["Merge local archives<br/>into one"]
+```
+
+**You need:** a network share, Python, and a command in each project that
+creates an incremental `*.zip` archive. SiteHub does not create archives
+itself.
+
+## 1. Configure the projects
+
+In the `sitehub` directory on Windows, copy `.env.example` to `.env`. For
+backups, only these lines are necessary:
 
 ```ini
 SITEHUB_BACKUP_DEST=\\192.168.0.10\backup
 SITEHUB_BACKUP_PYTHON=C:\Python\python.exe
-
-# <каталог на шаре>=<репозиторий> | <куда пишутся архивы> | <файл состояния> | <команда> [| --since]
 SITEHUB_BACKUP_example=C:\projects\example | data\backups | state.json | docker compose exec example app backup
-SITEHUB_BACKUP_sample=C:\projects\sample | backups | backup-state.json | docker compose exec sample app backup | --since
 ```
 
-- Имя переменной после `SITEHUB_BACKUP_` — это каталог на шаре.
-- Строки обрабатываются в том порядке, в котором написаны.
-- Пятое поле `--since` нужно только инструментам, чей первый инкрементальный бэкап требует
-  дату отсчёта: скрипт подставит её из самого свежего архива — локального или уже лежащего
-  на шаре, — так что первый архив не окажется всей библиотекой.
-- Команда разбивается по пробелам, поэтому путь с пробелами внутри неё не поддерживается.
+Add one `SITEHUB_BACKUP_<name>` line for each project and delete the sample
+lines. `<name>` is the folder on the share. The fields are separated by `|`:
 
-### Что делает прогон
+| Field | Value |
+| --- | --- |
+| 1 | project directory |
+| 2 | archive folder in the project |
+| 3 | backup state file in the archive folder |
+| 4 | backup command. Paths with spaces are not supported |
+| 5 | optional `--since`: on the first run, add the date of the newest archive to the command |
 
-1. Читает `.env`. Нет файла, нет `SITEHUB_BACKUP_DEST` или ни одной строки проекта — предупреждение
-   и выход.
-2. **Проверяет шару.** Недоступна — прогон заканчивается сразу: ни бэкапов, ни локальных архивов,
-   которые некуда деть.
-3. Ждёт Docker Desktop до двух минут (при входе по RDP он обычно ещё поднимается). Не дождался —
-   предупреждает и идёт дальше, чтобы не страдали проекты без Docker.
-4. Запускает команду бэкапа в каталоге проекта.
-5. Копирует на шару только те `*.zip` и `*.json`, которых там ещё нет (`robocopy /XO`): одинаковые
-   пропускаются. Нет нового — не копируется ничего.
-6. **Только когда отработали все проекты**, пишет в лог
-   `All new archives are on the share: it is safe to disconnect it now.` — с этого момента шару
-   можно отключать: дальше идёт только локальная работа.
-7. Затем по тем проектам, где что-то скопировалось, схлопывает локальные инкременты в один
-   `merged-*.zip` (`squash_backups.py --delete`). Сквош намеренно идёт после всех заливок, чтобы
-   не держать шару подключённой, пока он считает. Если копирование где-то сломалось — сквоша нет
-   и строка выше не печатается: удаляется только то, что подтверждённо уехало на шару.
+> **Warning:** do not keep the full backup in the archive folder. The merge
+> includes every `*.zip` file from this folder and then deletes the source
+> files.
 
-`merged-*` на шару не отправляется никогда: это та же информация, и второй раз гонять её по SMB
-незачем. Шара сама складывает свою цепочку недельной задачей (см. ниже), поэтому восстановление
-с любой стороны — это `full` + последний `merged-*` + инкременты после него. Лог — `backup_all.log`
-рядом со скриптом, обрезается после 5 МБ; при недоступной шаре код выхода 0 и предупреждение в логе.
+## 2. Test the backup
 
-### Задача планировщика
+Run `backup_all.cmd`. The result is in `backup_all.log`. You can disconnect the
+share after this line:
 
-`install_backup_task.ps1` регистрирует задачу `SiteHub backups` от текущего пользователя (иначе
-нет ни сохранённых credentials к шаре, ни Docker Desktop) с двумя триггерами: вход в систему и
-разблокировка сессии — то есть и новый вход по RDP, и переподключение к уже открытой сессии.
-Запускать от администратора, скрипт сам запрашивает повышение.
+```text
+All new archives are on the share: it is safe to disconnect it now.
+```
 
-### Сквош инкрементов
+The line appears only if there were new archives and all of them were copied.
 
-`squash_backups.py <каталог> [--delete] [--max-size-mb 5120]` собирает все инкременты каталога в
-один архив: последняя версия каждого файла, свежая база, `deleted.txt` с учётом повторно
-добавленных файлов, плюс `merge-manifest.json` со списком источников. Архив больше лимита (по
-умолчанию 5 ГиБ) не растёт: он запечатывается, а следующий сквош начинает новый рядом. Источники
-удаляются только с `--delete` и только после CRC-проверки результата.
+## 3. Enable automatic start
 
-На приёмной машине (той, что держит шару) это отдельная недельная задача:
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install_backup_task.ps1
+```
+
+The script asks for administrator rights and creates the `SiteHub backups`
+task. The task runs when you sign in or unlock Windows, also through RDP.
+
+## 4. Merge archives on the share
+
+The scripts merge only local archives. To merge archives on the share too,
+create a weekly task on the machine that stores them. Set your own paths and
+project names:
 
 ```powershell
 $script = 'C:\sitehub\squash_backups.py'
@@ -76,3 +78,26 @@ $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
 $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At 3am
 Register-ScheduledTask 'SiteHub squash' -Action $action -Trigger $trigger -Force
 ```
+
+## Restore
+
+Apply the archives in this order:
+
+1. the full backup
+2. all `merged-*.zip` files, from old to new
+3. the archives created after the last `merged-*.zip`
+
+## How the scripts behave
+
+- **The share is not available:** no backups are created. The log contains a
+  warning, and the exit code is 0.
+- **Docker does not answer:** the script waits for about two minutes, then
+  continues. Projects that need Docker fail.
+- **A copy fails:** the archives of this project are not merged or deleted.
+- **Merge:** the result keeps the newest version of each file and the list of
+  deleted files. Source files are deleted only with `--delete` and after a check
+  of the result.
+- **Size limit:** when `merged-*.zip` reaches 2 GiB, the next merge starts a new
+  file. To change the limit, use `--max-size-mb`.
+- **Local `merged-*.zip` files** are not copied to the share, because the share
+  already has this data.

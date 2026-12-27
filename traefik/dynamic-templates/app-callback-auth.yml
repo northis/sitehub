@@ -1,5 +1,5 @@
-# Shared Access check for the native-app login callback (see the README
-# section about non-browser clients).
+# Shared Access check for the native-app login callback (see
+# docs/access.md).
 #
 # This is a template: copy it to traefik/dynamic/app-callback-auth.yml once,
 # next to the per-site callback files (traefik/dynamic/app-callback-<site>.yml).

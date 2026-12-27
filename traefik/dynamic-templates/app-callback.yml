@@ -1,5 +1,5 @@
-# Native-app login callback (see the README section about non-browser
-# clients). This is a per-site copy template: copy it to
+# Native-app login callback (see docs/access.md). This is a per-site
+# copy template: copy it to
 # traefik/dynamic/app-callback-<site>.yml and edit Host(...), the scheme and
 # the redirect middleware name. A file copied as-is matches nothing
 # (placeholder host).

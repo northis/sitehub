@@ -186,7 +186,7 @@ cmd_apply() {
   if ! have_ipv6; then
     log SKIP "no IPv6 default route; the ${SET6} rule is not needed"
   elif ! ip6tables -n -L "$CHAIN" >/dev/null 2>&1; then
-    log WARN "Docker does not manage IPv6 (no ${CHAIN} chain in ip6tables); IPv6 traffic is not filtered - see the README"
+    log WARN "Docker does not manage IPv6 (no ${CHAIN} chain in ip6tables); IPv6 traffic is not filtered - see docs/access.md"
   else
     for port in "${PORTS[@]}"; do
       ensure_rule ip6tables "$SET6" "$iface" "$port"

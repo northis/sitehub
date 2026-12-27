@@ -1,0 +1,5 @@
+- Fixed: Traefik v3.7 did not start because of an invalid `rendered` provider in `traefik.yml`.
+- Documentation is now in English and Russian, with a language switch at the top of each page.
+- New quick start: from an empty Ubuntu server to a working HTTPS site.
+- The three ways to connect a site are now clear: a container on the same server, an IP address in the LAN or your own VPN, or the built-in SoftEther VPN.
+- Cloudflare Access and maintenance have their own guides, and the diagrams use Mermaid.
